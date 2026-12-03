@@ -1,8 +1,8 @@
-// 페이지 엔트리포인트: 씬 구성, VR 진입/종료, 포즈 수집·업링크, 로봇·사람·재구성 메시 렌더링.
+// 페이지 엔트리포인트: 씬 구성, VR 진입/종료, 포즈 수집·업링크, 로봇·사람·카메라 영상 렌더링.
 //
-// - VR (Quest 3): 시점을 로봇 머리 카메라 위치에 고정한 로봇 시점으로 재구성 메시·로봇 몸(머리 제외)·HUD를 그린다.
-// - PC 브라우저: 로봇 전체·조작자 아바타·재구성 메시를 관찰하고, 모드 전환·dev 수동 조작 패널을 제공한다.
-// 통신: RtcLink 하나의 state 채널(포즈·상태·명령)과 mesh 채널(MSH1 바이너리) (net/rtc_link.js, net/packets.js).
+// - VR (Quest 3): 시점을 로봇 머리 카메라 위치에 고정한 로봇 시점으로 카메라 영상 스크린·로봇 몸(머리 제외)·HUD를 그린다.
+// - PC 브라우저: 로봇 전체·조작자 아바타·카메라 영상 스크린을 관찰하고, 모드 전환·dev 수동 조작 패널을 제공한다.
+// 통신: RtcLink 하나의 state 채널(포즈·상태·명령)과 image 채널(카메라 JPEG) (net/rtc_link.js).
 // 입력: 손등 컨트롤러 포즈를 공통 샘플로 변환해 보낸다 (input/controller_input.js). 손가락은 서버의 Manus 장갑이 측정한다.
 // 명령: VR 진입 2초 후 start, VR 종료·세션 숨김 시 home(ready 복귀 후 해제).
 
@@ -10,11 +10,10 @@ import { createScene } from "./render/scene.js";
 import { Hud, formatSample } from "./render/hud.js";
 import { HumanView } from "./render/human_view.js";
 import { RobotView } from "./render/robot_view.js";
-import { MeshView } from "./render/mesh_view.js";
+import { ImageView } from "./render/image_view.js";
 import { ControllerInput } from "./input/controller_input.js";
 import { createXR, enterVR, isVRSupported } from "./xr/xr_session.js";
 import { RtcLink } from "./net/rtc_link.js";
-import { decodeMeshBlocks } from "./net/packets.js";
 import { ManualControl } from "./manual_control.js";
 
 // HUD 갱신 주기(ms)
@@ -44,6 +43,7 @@ const DEFAULT_CONTROL_HINT = {
  * 전체 초기화 흐름을 실행한다. DOM 로드 후 1회 호출.
  */
 async function boot() {
+    // 페이지 DOM 요소 조회
     const canvas = document.getElementById("renderCanvas");
     const overlayEl = document.getElementById("hudOverlay");
     const statusEl = document.getElementById("status");
@@ -53,7 +53,7 @@ async function boot() {
     const { engine, scene } = createScene(canvas);
     const hud = new Hud(scene, overlayEl);
     const robotView = new RobotView(scene);
-    const meshView = new MeshView(scene);
+    const imageView = new ImageView(scene, robotView);
     const robotStatus = { source: "?", live: false, armed: null };
 
     // immersive-vr 지원 기기에서만 XR 경험을 만든다
@@ -66,8 +66,8 @@ async function boot() {
         const input = new ControllerInput();
         robotView.setVisibleParts("all");
         const rtc = new RtcLink(
-            (msg) => _routeRobotMessage(msg, robotView, robotStatus),
-            (buf) => _routeMeshPacket(buf, meshView),
+            (msg) => _routeRobotMessage(msg, robotView, imageView, robotStatus),
+            (buf) => imageView.apply(buf),
         );
         rtc.connect();
 
@@ -76,9 +76,9 @@ async function boot() {
         enterBtn.addEventListener("click", () => _handleEnterVrClick(xr, input, statusEl));
 
         _wireSessionLifecycle(xr, hud, statusEl, enterBtn, robotView, input, rtc);
-        _wireFrameLoop(xr, hud, input, rtc, meshView, robotStatus);
+        _wireFrameLoop(xr, hud, input, rtc, imageView, robotStatus);
     } else {
-        // PC: 로봇 전체 + 조작자 아바타 + 재구성 메시 관찰
+        // PC: 로봇 전체 + 조작자 아바타 + 카메라 영상 스크린 관찰
         robotView.setVisibleParts("all");
         statusEl.textContent = "데스크톱 모니터링 뷰 (VR 포즈 수신 대기)";
 
@@ -88,6 +88,7 @@ async function boot() {
         // 데스크톱 메시지 처리에 필요한 상태 묶음
         const desktop = {
             robotView,
+            imageView,
             robotStatus,
             human,
             statusEl,
@@ -105,12 +106,12 @@ async function boot() {
         // 연결 생성
         const rtc = new RtcLink(
             (msg) => _routeDesktopMessage(msg, desktop),
-            (buf) => _routeMeshPacket(buf, meshView),
+            (buf) => imageView.apply(buf),
         );
         rtc.connect();
 
         // 데스크톱 HUD 주기 갱신
-        setInterval(() => _updateDesktopHud(hud, desktop.relayState, robotStatus, meshView), HUD_INTERVAL_MS);
+        setInterval(() => _updateDesktopHud(hud, desktop.relayState, robotStatus, imageView), HUD_INTERVAL_MS);
 
         // 수동 조작·모드 버튼 연결
         desktop.manual.setLink(rtc);
@@ -123,7 +124,7 @@ async function boot() {
     window.addEventListener("resize", () => engine.resize());
 
     // 원격 디버깅용 훅
-    window.__teleop = { engine, scene, robotView, meshView, human, robotStatus };
+    window.__teleop = { engine, scene, robotView, imageView, human, robotStatus };
 }
 
 /**
@@ -135,10 +136,10 @@ async function _handleEnterVrClick(xr, input, statusEl) {
 }
 
 /**
- * 서버 발신 로봇 메시지를 RobotView로 라우팅한다. 반환: 로봇 메시지였으면 true.
+ * 서버 발신 로봇 메시지를 RobotView·ImageView로 라우팅한다. 반환: 로봇 메시지였으면 true.
  * status: 마지막 공급자·측정값 수신 여부·제어 상태를 담을 객체 (HUD 표시용).
  */
-function _routeRobotMessage(msg, robotView, status) {
+function _routeRobotMessage(msg, robotView, imageView, status) {
     // 로봇 구성: 링크·메시 구축
     if (msg.type === "robot_config") {
         robotView.applyConfig(msg).catch((e) => console.error("[main] robot_config 처리 실패:", e));
@@ -151,6 +152,12 @@ function _routeRobotMessage(msg, robotView, status) {
         status.source = msg.source ?? "?";
         status.live = Boolean(msg.live);
         status.armed = msg.armed ?? null;
+        return true;
+    }
+
+    // 카메라 영상 스크린 배치
+    if (msg.type === "camera_screen") {
+        imageView.applyScreen(msg);
         return true;
     }
     return false;
@@ -167,7 +174,7 @@ function _routeDesktopMessage(msg, desktop) {
     }
 
     // 로봇 메시지
-    if (_routeRobotMessage(msg, desktop.robotView, desktop.robotStatus)) return;
+    if (_routeRobotMessage(msg, desktop.robotView, desktop.imageView, desktop.robotStatus)) return;
 
     // 중계된 포즈 샘플: 아바타 자세 갱신·HUD용 보관
     desktop.human.update(msg);
@@ -176,22 +183,14 @@ function _routeDesktopMessage(msg, desktop) {
 }
 
 /**
- * mesh DataChannel로 받은 바이너리 패킷을 디코드해 메시 뷰에 적용한다. 반환값 없음.
- */
-function _routeMeshPacket(buf, meshView) {
-    const mesh = decodeMeshBlocks(buf);
-    if (mesh !== null) meshView.apply(mesh);
-}
-
-/**
  * 데스크톱 HUD를 마지막 로봇 상태·중계 샘플로 갱신한다. 반환값 없음.
  * relayState: {sample, receivedAtMs} — RELAY_SAMPLE_STALE_MS가 지난 샘플은 없는 것으로 표시한다.
  */
-function _updateDesktopHud(hud, relayState, robotStatus, meshView) {
+function _updateDesktopHud(hud, relayState, robotStatus, imageView) {
     const isFresh = performance.now() - relayState.receivedAtMs < RELAY_SAMPLE_STALE_MS;
     hud.update(formatSample(isFresh ? relayState.sample : null, [
         `로봇: ${_robotStatus(robotStatus)}`,
-        _meshStatus(meshView),
+        _imageStatus(imageView),
     ]));
 }
 
@@ -263,10 +262,11 @@ function _requestModeSwitch(target, ui, rtc) {
 }
 
 /**
- * HUD용 재구성 메시 수신 상태 문자열을 반환한다.
+ * HUD용 카메라 영상 수신·표시 상태 문자열을 반환한다.
  */
-function _meshStatus(meshView) {
-    return `mesh: 블록 ${meshView.blockCount}, 삼각형 ${meshView.triangleCount}, 수신 ${meshView.rxHz}Hz`;
+function _imageStatus(imageView) {
+    const screenText = imageView.hasScreen ? "" : " (스크린 대기)";
+    return `영상: 수신 ${imageView.rxHz}Hz, 표시 ${imageView.shownHz}Hz${screenText}`;
 }
 
 /**
@@ -426,8 +426,8 @@ function _lockViewToRobotHead(frame, sessionManager, robotView, viewLock) {
 /**
  * XR 프레임마다 업링크 전송과 HUD 갱신을 수행하는 옵저버를 등록한다. 반환값 없음.
  */
-function _wireFrameLoop(xr, hud, input, rtc, meshView, robotStatus) {
-    const frameLoop = { xr, hud, input, rtc, meshView, robotStatus, lastHudUpdateMs: 0 };
+function _wireFrameLoop(xr, hud, input, rtc, imageView, robotStatus) {
+    const frameLoop = { xr, hud, input, rtc, imageView, robotStatus, lastHudUpdateMs: 0 };
     xr.baseExperience.sessionManager.onXRFrameObservable.add((frame) => _handleXRFrame(frame, frameLoop));
 }
 
@@ -435,7 +435,7 @@ function _wireFrameLoop(xr, hud, input, rtc, meshView, robotStatus) {
  * XR 프레임 1개를 처리한다: 전송 차례면 샘플을 만들어 보내고, HUD_INTERVAL_MS마다 HUD를 갱신한다. 반환값 없음.
  */
 function _handleXRFrame(frame, frameLoop) {
-    const { xr, hud, input, rtc, meshView, robotStatus } = frameLoop;
+    const { xr, hud, input, rtc, imageView, robotStatus } = frameLoop;
     const sessionManager = xr.baseExperience.sessionManager;
 
     // 입력은 시점 오프셋이 없는 기본 기준 공간(실제 방 좌표)에서 읽는다
@@ -463,7 +463,7 @@ function _handleXRFrame(frame, frameLoop) {
             `${input.trackingStatus}` +
             ` | uplink: ${rtc.connected ? `${rtc.txHz}Hz` : "끊김"}`,
             `로봇: ${_robotStatus(robotStatus, input.controlHint)}`,
-            _meshStatus(meshView),
+            _imageStatus(imageView),
         ], false));
     }
 }
@@ -476,4 +476,5 @@ function _handleBootFailure(error) {
     document.getElementById("status").textContent = `초기화 실패: ${error.message}`;
 }
 
+// 페이지 초기화 시작
 boot().catch(_handleBootFailure);

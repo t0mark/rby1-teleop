@@ -1,0 +1,190 @@
+"""서비스 간 ROS 2 인터페이스: 토픽·서비스 이름, QoS, 메시지 변환 함수를 한곳에 모은다.
+
+손가락 값 단위는 /hand/* 토픽이 굽힘 0(펼침)-1(굽힘), /robot/hand_target이 Inspire 각도 0-1000(1000 = 펼침)이다.
+"""
+
+from geometry_msgs.msg import Point, Pose, PoseStamped, Quaternion
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import JointState
+from teleop_msgs.msg import OperatorPose
+
+from teleop.utils.inputs import FINGER_COUNT, hand_fingers, hand_follow, hand_pose, head_pose
+
+# 조작자 입력 토픽 (사람 인터페이스 → robot)
+TOPIC_OPERATOR_POSE = "/operator/pose"
+# 손별 키포인트 토픽 (glove → 외부·기록)
+TOPIC_HAND_KEYPOINTS = {
+    "left": "/operator/hand_keypoints/left",
+    "right": "/operator/hand_keypoints/right",
+}
+
+# 제어 명령 서비스 (std_srvs/Trigger)와 모드 전환 서비스 (teleop_msgs/SetMode)
+SRV_ROBOT_COMMANDS = {
+    "start": "/robot/start",
+    "ready": "/robot/ready",
+    "stop": "/robot/stop",
+    "home": "/robot/home",
+}
+SRV_ROBOT_SET_MODE = "/robot/set_mode"
+
+# 로봇 제어 인터페이스: 팔·머리·손 목표 (입력 쪽 → robot)
+TOPIC_ARM_TARGET = {side: f"/robot/{side}/arm_target" for side in ("left", "right")}
+TOPIC_HEAD_TARGET = "/robot/head_target"
+TOPIC_HAND_TARGET = "/robot/hand_target"
+# 로봇 제어 인터페이스: 현재 팔 포즈·제어 상태 (robot → 입력 쪽)
+TOPIC_ARM_STATE = {side: f"/robot/{side}/arm_state" for side in ("left", "right")}
+TOPIC_CONTROL_STATE = "/robot/control_state"
+# 팔 목표·상태 포즈의 기준 프레임과 대상 링크
+ARM_FRAME_ID = "base"
+ARM_LINK_NAMES = {side: f"link_{side}_arm_6" for side in ("left", "right")}
+# 손 목표 출처 (glove 우선)
+HAND_SOURCES = ("glove", "manual")
+# Inspire 손가락 각도 최대값 (1000 = 펼침)
+HAND_ANGLE_FULL_SCALE = 1000.0
+
+# 로봇 상태 토픽 (robot → 외부·학습 기록)
+TOPIC_ROBOT_JOINT_STATES = "/robot/joint_states"
+TOPIC_ROBOT_JOINT_COMMANDS = "/robot/joint_commands"
+TOPIC_ROBOT_ARMED = "/robot/armed"
+
+# 카메라 토픽 (robot → vr·외부): JPEG 컬러 영상과 내부 파라미터
+TOPIC_CAMERA_IMAGE = "/camera/color/image_raw/compressed"
+TOPIC_CAMERA_INFO = "/camera/color/camera_info"
+
+# 손 토픽 (robot ↔ hand)
+TOPIC_HAND_MODE = "/hand/mode"
+TOPIC_HAND_COMMAND = "/hand/command"
+TOPIC_HAND_JOINT_STATES = "/hand/joint_states"
+
+# 웹 시각화 전용 토픽·서비스 (robot ↔ vr)
+TOPIC_WEB_STATE = "/web/state"
+TOPIC_WEB_ROBOT_CONFIG = "/web/robot_config"
+TOPIC_WEB_MODE_STATUS = "/web/mode_status"
+
+# 연속 스트림 QoS: 최신 값 1개만 유지
+STREAM_QOS = QoSProfile(
+    history=HistoryPolicy.KEEP_LAST,
+    depth=1,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.VOLATILE,
+)
+
+# 마지막 값 유지 QoS: 늦게 접속한 구독자도 마지막 값 1개를 받는다
+LATCHED_QOS = QoSProfile(
+    history=HistoryPolicy.KEEP_LAST,
+    depth=1,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.TRANSIENT_LOCAL,
+)
+
+# 웹 상태 QoS: 최근 값 10개까지 큐에 유지
+WEB_STATE_QOS = QoSProfile(
+    history=HistoryPolicy.KEEP_LAST,
+    depth=10,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.VOLATILE,
+)
+
+# 손 구분과 손가락 이름 (공통 형식 순서)
+SIDES = ("left", "right")
+FINGER_NAMES = ("little", "ring", "middle", "index", "thumb_bend", "thumb_rotate")
+
+
+def fingers_to_joint_state(fingers: dict[str, list[float]], stamp) -> JointState:
+    """손가락 굽힘 {left/right: [6]}를 JointState로 변환해 반환한다 (없는 손은 싣지 않는다)."""
+    message = JointState()
+    message.header.stamp = stamp
+
+    # 손별 이름 "{side}_{손가락}"과 굽힘 값 추가
+    for side in SIDES:
+        values = fingers.get(side)
+        if values is None or len(values) != FINGER_COUNT:
+            continue
+        message.name.extend(f"{side}_{finger}" for finger in FINGER_NAMES)
+        message.position.extend(float(value) for value in values)
+    return message
+
+
+def pose_to_msg(pos, quat) -> Pose:
+    """위치(3)·쿼터니언(x,y,z,w)을 geometry_msgs/Pose로 변환해 반환한다."""
+    return Pose(
+        position=Point(x=float(pos[0]), y=float(pos[1]), z=float(pos[2])),
+        orientation=Quaternion(x=float(quat[0]), y=float(quat[1]), z=float(quat[2]), w=float(quat[3])),
+    )
+
+
+def msg_to_pose(pose: Pose) -> dict:
+    """geometry_msgs/Pose를 샘플 포즈 항목 {pos[3], quat[x,y,z,w]}으로 변환해 반환한다."""
+    return {
+        "pos": [pose.position.x, pose.position.y, pose.position.z],
+        "quat": [pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w],
+    }
+
+
+def sample_to_operator_pose(sample: dict, stamp) -> OperatorPose:
+    """로봇 좌표계 공통 샘플(teleop/utils/inputs.py)을 OperatorPose로 변환해 반환한다 (명령 필드는 싣지 않는다)."""
+    message = OperatorPose()
+    message.header.stamp = stamp
+
+    # 머리 포즈
+    head = head_pose(sample)
+    message.head_tracked = head is not None
+    if head is not None:
+        message.head = pose_to_msg(*head)
+
+    # 손별 손목 포즈·추종 여부·굽힘 직접 입력
+    for side in SIDES:
+        wrist = hand_pose(sample, side)
+        fingers = hand_fingers(sample, side)
+        setattr(message, f"{side}_tracked", wrist is not None)
+        setattr(message, f"{side}_follow", hand_follow(sample, side))
+        if wrist is not None:
+            setattr(message, f"{side}_wrist", pose_to_msg(*wrist))
+        if fingers is not None:
+            setattr(message, f"{side}_finger_curl", [float(value) for value in fingers])
+
+    # 몸 관절 포즈
+    joints = ((sample.get("body") or {}).get("joints")) or {}
+    message.body_joint_names = list(joints.keys())
+    message.body_joint_poses = [pose_to_msg(joint["pos"], joint["quat"]) for joint in joints.values()]
+    return message
+
+
+def joint_state_to_fingers(message: JointState) -> dict[str, list[float]]:
+    """JointState에서 손가락 굽힘 {left/right: [6]}를 꺼내 반환한다 (6개가 모두 있는 손만 담는다)."""
+    values_by_name = dict(zip(message.name, message.position))
+
+    # 손별로 6개 손가락 값이 모두 있으면 공통 형식 순서로 모은다
+    fingers = {}
+    for side in SIDES:
+        names = [f"{side}_{finger}" for finger in FINGER_NAMES]
+        if all(name in values_by_name for name in names):
+            fingers[side] = [float(values_by_name[name]) for name in names]
+    return fingers
+
+
+def pose_stamped(pos, quat, stamp, frame_id: str = ARM_FRAME_ID) -> PoseStamped:
+    """위치·쿼터니언(x,y,z,w)을 PoseStamped로 변환해 반환한다."""
+    # 헤더와 포즈 설정
+    message = PoseStamped()
+    message.header.stamp = stamp
+    message.header.frame_id = frame_id
+    message.pose = pose_to_msg(pos, quat)
+    return message
+
+
+def fingers_to_hand_target(fingers: dict[str, list[float]], stamp, source: str) -> JointState:
+    """손가락 굽힘 {left/right: [6] 0-1}를 손 목표 JointState(Inspire 각도 0-1000, frame_id = 출처)로 변환해 반환한다."""
+    # 굽힘을 Inspire 각도로 변환해 JointState 구성
+    angles = {side: [HAND_ANGLE_FULL_SCALE * (1.0 - float(value)) for value in values] for side, values in fingers.items()}
+    message = fingers_to_joint_state(angles, stamp)
+    message.header.frame_id = source
+    return message
+
+
+def hand_target_to_fingers(message: JointState) -> dict[str, list[float]]:
+    """손 목표 JointState(Inspire 각도 0-1000)에서 손가락 굽힘 {left/right: [6] 0-1}를 꺼내 반환한다."""
+    return {
+        side: [min(max(1.0 - angle / HAND_ANGLE_FULL_SCALE, 0.0), 1.0) for angle in angles]
+        for side, angles in joint_state_to_fingers(message).items()
+    }

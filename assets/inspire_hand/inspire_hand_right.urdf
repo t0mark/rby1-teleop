@@ -2,7 +2,7 @@
   <joint name="right_hand_mount" type="fixed">
     <parent link="ee_right" />
     <child link="right_hand_base" />
-    <origin xyz="0 0 0" rpy="0 0 -1.570796" />
+    <origin xyz="0 0 -0.012" rpy="0 0 -1.560324" />
   </joint>
   <link name="right_hand_base">
     <visual>

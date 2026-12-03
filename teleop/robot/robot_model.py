@@ -2,17 +2,15 @@
 
 좌표계: 모든 FK 출력은 로봇 base 프레임 (x=전방, y=좌, z=상, 단위 m).
 
-모델 두 벌을 함께 들고 있다.
-- 전체 모델(full): URDF 그대로(nq=30). **시각화·카메라 외부 파라미터는 전부 이쪽**을 쓴다.
-  실로봇에서 읽은 관절값(토르소·머리 포함)을 그대로 반영해야 하기 때문이다.
-- 축소 모델(reduced): 양팔 14관절만 자유, 나머지는 ready pose 고정. IK 최적화 전용이다.
+- 전체 모델(full): URDF 그대로(nq=30). 실로봇 관절값(토르소·머리 포함)을 반영해 시각화·카메라 외부 파라미터에 쓴다.
+- 축소 모델(reduced): 양팔 12관절(arm_6 제외)만 자유, 나머지는 ready pose 고정. IK 전용이다.
 
-손: URDF의 그리퍼(ee_* 몸체·프리즘 손가락)를 떼고 Inspire RH56E2 손 URDF 조각(assets/inspire_hand)을 붙인다.
-손가락 굽힘 6값은 hand_joint_positions()로 손 관절각(손가락 마디·엄지)으로 바꿔 시각화 FK에 넣는다.
+손목: arm_4·5·6은 손목 한 점에 모여 있다. arm_4=손 비틀기(손바닥 뒤집기, 손목 위치의 roll), arm_5=손목 좌우 꺾기(엄지↔새끼, 손바닥 면 안),
+arm_6=arm_4와 같은 방향의 손 비틀기로 IK에서 0°로 고정한다 (IK는 팔당 6관절). 명령은 14관절 모두 보내고 arm_6은 ready 값을 유지한다.
 
-관절값 입출력은 항상 {관절명: 각도(rad)} 사전으로 주고받는다. pinocchio의 q 순서는
-모델 구성에 따라 달라지고(축소 모델은 left가 먼저) 연속 관절(바퀴)은 q를 2칸(cos·sin) 차지하므로,
-인덱스로 다루면 좌우가 뒤바뀌는 함정이 있다.
+손: URDF의 그리퍼를 떼고 Inspire 손 URDF 조각(assets/inspire_hand)을 붙인다. 손가락 굽힘 6값은 hand_joint_positions()로 손 관절각으로 바꾼다.
+
+관절값 입출력은 q 인덱스 대신 {관절명: 각도(rad)} 사전으로 주고받는다.
 """
 
 import logging
@@ -34,17 +32,22 @@ READY_LEFT_ARM_DEG = [0.0, 15.0, 0.0, -120.0, 0.0, 30.0, 0.0]
 # ready pose 머리 (rad): head_0=yaw, head_1=pitch(약 23° 아래)
 READY_HEAD_RAD = [0.0, 0.4]
 
-# IK가 제어하는 관절
+# 팔 관절 (명령 대상 14개)
 ARM_JOINT_NAMES = [f"right_arm_{i}" for i in range(7)] + [f"left_arm_{i}" for i in range(7)]
+# IK에서 ready 값(0°)으로 고정하는 팔 관절: arm_4와 같은 방향의 손 비틀기
+LOCKED_ARM_JOINT_NAMES = ["right_arm_6", "left_arm_6"]
+# IK가 제어하는 팔 관절 (12개)
+IK_ARM_JOINT_NAMES = [name for name in ARM_JOINT_NAMES if name not in LOCKED_ARM_JOINT_NAMES]
 
 # 손 장착(ee) 프레임과, 여기에 HAND_TCP_OFFSET을 더해 축소 모델에 추가하는 손 TCP(파지 중심) 프레임
 EE_FRAME_NAMES = {"right": "ee_right", "left": "ee_left"}
 TCP_FRAME_NAMES = {"right": "tcp_right", "left": "tcp_left"}
 
-# IK·매핑에 쓰는 프레임: 손 목표는 손 TCP 프레임, 팔꿈치·어깨는 팔 링크
+# IK·매핑에 쓰는 프레임: 손 목표는 손 TCP 프레임, 제어 인터페이스 팔 목표는 flange(link_arm_6), 팔꿈치·어깨는 팔 링크
 FRAME_NAMES = {
-    "right": {"wrist": TCP_FRAME_NAMES["right"], "elbow": "link_right_arm_3", "shoulder": "link_right_arm_0"},
-    "left": {"wrist": TCP_FRAME_NAMES["left"], "elbow": "link_left_arm_3", "shoulder": "link_left_arm_0"},
+    side: {"wrist": TCP_FRAME_NAMES[side], "flange": f"link_{side}_arm_6",
+           "elbow": f"link_{side}_arm_3", "shoulder": f"link_{side}_arm_0"}
+    for side in ("right", "left")
 }
 
 
@@ -64,10 +67,7 @@ def load_fixed_urdf_xml(path) -> str:
 
 
 def _attach_inspire_hands(root: ET.Element):
-    """그리퍼 손가락 관절·링크와 그리퍼 몸체 메시를 떼고 손 URDF 조각을 붙인다. 반환값 없음 (root 수정).
-
-    손 메시 경로는 브라우저가 그대로 쓰도록 URL(HAND_MESH_URL_PREFIX)로 바꿔 둔다.
-    """
+    """그리퍼 손가락·몸체 메시를 떼고 손 URDF 조각을 붙인다 (root 수정, 손 메시 경로는 HAND_MESH_URL_PREFIX URL로 바꾼다)."""
     # 그리퍼 손가락: ee_*에 붙은 프리즘 관절과 그 자식 링크
     finger_links = set()
     for joint in list(root.findall("joint")):
@@ -93,12 +93,7 @@ def _attach_inspire_hands(root: ET.Element):
 
 
 def _origin_to_webxr(origin_el) -> dict:
-    """URDF visual origin을 WebXR 기저의 {pos, quat}로 변환해 반환한다 (없으면 identity).
-
-    링크 포즈를 WebXR 좌표계로 상사변환해 보내므로, 링크 로컬 변환(origin)도
-    같은 기저 재정의(Cᵀ·T·C)를 거쳐야 브라우저에서 일관되게 합성된다.
-    URDF rpy는 고정축 x→y→z(extrinsic) 규약 = scipy 'xyz'.
-    """
+    """URDF visual origin을 WebXR 기저(Cᵀ·T·C)의 {pos, quat}로 변환해 반환한다 (없으면 identity, rpy는 scipy 'xyz')."""
     if origin_el is None:
         return {"pos": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]}
     xyz = [float(token) for token in origin_el.get("xyz", "0 0 0").split()]
@@ -114,7 +109,7 @@ class RobotModel:
         self._urdf_path = urdf_path
         xml = load_fixed_urdf_xml(urdf_path)
 
-        # 전체 모델: 시각화·카메라 외부 파라미터용. 실로봇 관절값을 그대로 반영한다
+        # 전체 모델: 시각화·카메라 외부 파라미터용
         self._full_model = pin.buildModelFromXML(xml)
         self._full_data = self._full_model.createData()
 
@@ -131,10 +126,10 @@ class RobotModel:
         self._ready_map = ready_map
         self._q_full_ready = self._build_q_full(ready_map)
 
-        # 축소 모델: 양팔 외 전 관절을 ready로 잠근 14 DOF (잠긴 링크의 프레임은 유지됨)
+        # 축소 모델: IK 팔 관절 외 전 관절(arm_6 포함)을 ready로 잠근 12 DOF + 손 TCP 프레임
         locked_ids = [
             joint_id for joint_id in range(1, self._full_model.njoints)
-            if self._full_model.names[joint_id] not in ARM_JOINT_NAMES
+            if self._full_model.names[joint_id] not in IK_ARM_JOINT_NAMES
         ]
         self._model = pin.buildReducedModel(self._full_model, locked_ids, self._q_full_ready)
         self._add_tcp_frames()
@@ -142,7 +137,7 @@ class RobotModel:
 
         # ready pose에서의 팔 관절각 (IK 초기값·정규화 중심)
         self._q_ready = np.zeros(self._model.nq)
-        for name in ARM_JOINT_NAMES:
+        for name in IK_ARM_JOINT_NAMES:
             self._q_ready[self._model.joints[self._model.getJointId(name)].idx_q] = ready_map[name]
 
         # IK 코스트용 프레임 id
@@ -151,17 +146,13 @@ class RobotModel:
             for side, frames in FRAME_NAMES.items()
         }
 
-        # 시각화 메타·자기 몸 마스크용 메시와 visual 링크 프레임 id
+        # 시각화 메타와 visual 링크 프레임 id
         self._visuals = self._parse_visuals(xml)
-        self._visual_meshes = self._parse_visual_meshes(xml)
         self._visual_frame_ids = {name: self._full_model.getFrameId(name) for name in self._visuals}
         self._log_geometry()
 
     def _add_tcp_frames(self):
-        """축소 모델의 손 장착(ee) 프레임에 HAND_TCP_OFFSET을 더한 손 TCP 프레임을 추가한다. 반환값 없음.
-
-        TCP 프레임은 ee 프레임과 같은 자세이고 위치만 파지 중심으로 옮긴 것이다 (data 생성 전에 호출).
-        """
+        """축소 모델의 ee 프레임에서 위치만 HAND_TCP_OFFSET만큼 옮긴 손 TCP 프레임을 추가한다 (data 생성 전에 호출)."""
         tcp_offset = pin.SE3(np.eye(3), np.asarray(config.HAND_TCP_OFFSET, dtype=float))
         for side, tcp_frame_name in TCP_FRAME_NAMES.items():
             ee_frame_id = self._model.getFrameId(EE_FRAME_NAMES[side])
@@ -189,7 +180,7 @@ class RobotModel:
 
     @property
     def model(self):
-        """축소 모델(양팔 14 DOF, pinocchio Model)을 반환한다."""
+        """축소 모델(양팔 12 DOF, pinocchio Model)을 반환한다."""
         return self._model
 
     @property
@@ -199,7 +190,7 @@ class RobotModel:
 
     @property
     def q_ready(self) -> np.ndarray:
-        """ready pose의 축소 모델 q(14)를 반환한다."""
+        """ready pose의 축소 모델 q(12)를 반환한다."""
         return self._q_ready
 
     @property
@@ -209,17 +200,13 @@ class RobotModel:
 
     @property
     def frame_ids(self) -> dict:
-        """IK 코스트용 프레임 id {side: {wrist/elbow/shoulder: id}}를 반환한다."""
+        """IK 코스트용 프레임 id {side: {wrist/flange/elbow/shoulder: id}}를 반환한다."""
         return self._frame_ids
 
     # ── 관절값 변환 ──────────────────────────────────────────────────────────
 
     def _build_q_full(self, named: dict) -> np.ndarray:
-        """{관절명: 각도(rad)} 사전을 전체 모델 q 벡터로 변환해 반환한다.
-
-        사전에 없는 관절은 pin.neutral 값(0)을 유지한다. 연속 관절(바퀴)은 pinocchio가
-        q를 (cos θ, sin θ) 두 칸으로 표현하므로 nq에 따라 나눠 채운다.
-        """
+        """{관절명: 각도(rad)} 사전을 전체 모델 q 벡터로 변환해 반환한다 (없는 관절은 neutral, 연속 관절은 cos·sin 2칸)."""
         q_full = pin.neutral(self._full_model)
         for name, value in named.items():
             if not self._full_model.existJointName(name):
@@ -233,11 +220,7 @@ class RobotModel:
         return q_full
 
     def q_full_from_named(self, named: dict | None) -> np.ndarray:
-        """측정 관절값 사전을 전체 모델 q로 변환해 반환한다 (누락 관절은 ready 값 유지).
-
-        실로봇은 본체 관절만 보고하고 손 관절은 값이 없다.
-        누락분을 ready로 채워야 링크가 원점으로 무너지지 않는다.
-        """
+        """측정 관절값 사전을 전체 모델 q로 변환해 반환한다 (누락 관절은 ready 값으로 채운다)."""
         if not named:
             return self._q_full_ready.copy()
         merged = dict(self._ready_map)
@@ -245,27 +228,28 @@ class RobotModel:
         return self._build_q_full(merged)
 
     def arm_q_indices(self) -> dict[str, int]:
-        """축소 모델 q 벡터에서 각 팔 관절의 인덱스 {관절명: idx_q}를 반환한다 (측정값 동기화용)."""
+        """축소 모델 q 벡터에서 IK 팔 관절의 인덱스 {관절명: idx_q}를 반환한다 (측정값 동기화용, 고정 관절 제외)."""
         return {
             name: self._model.joints[self._model.getJointId(name)].idx_q
-            for name in ARM_JOINT_NAMES
+            for name in IK_ARM_JOINT_NAMES
         }
 
     def arm_positions(self, q_reduced: np.ndarray) -> dict:
-        """축소 모델 q(14)를 {관절명: 각도} 사전으로 변환해 반환한다 (시뮬 시각화 입력용)."""
-        return {
+        """축소 모델 q(12)를 팔 14관절 {관절명: 각도} 사전으로 변환해 반환한다 (고정 관절은 ready 값, 명령·시각화 입력용)."""
+        positions = {
             name: float(q_reduced[self._model.joints[self._model.getJointId(name)].idx_q])
-            for name in ARM_JOINT_NAMES
+            for name in IK_ARM_JOINT_NAMES
         }
+        for name in LOCKED_ARM_JOINT_NAMES:
+            positions[name] = float(self._ready_map[name])
+        return positions
 
     # ── URDF 파싱 ───────────────────────────────────────────────────────────
 
     def _parse_visuals(self, xml: str) -> dict:
-        """URDF에서 링크별 visual(메시 파일·origin)을 추출해 반환한다 (브라우저 전송용).
+        """URDF에서 링크별 visual을 추출해 반환한다 (브라우저 전송용).
 
-        반환: {링크명: {mesh: glb 파일명, origin: {pos, quat(WebXR 기저)}, mesh_base(선택)}} — dae는 동명 glb로
-        치환한다. 메시 경로가 손 메시 URL(HAND_MESH_URL_PREFIX로 시작)이면 그 디렉터리를 mesh_base로 따로
-        실어 보낸다 (로봇 공통 mesh_base 대신 사용).
+        반환: {링크명: {mesh: glb 파일명, origin: {pos, quat(WebXR 기저)}, mesh_base(손 메시만)}}.
         """
         visuals = {}
         root = ET.fromstring(xml)
@@ -289,47 +273,13 @@ class RobotModel:
             visuals[link.get("name")] = entry
         return visuals
 
-    def _parse_visual_meshes(self, xml: str) -> dict:
-        """링크별 visual 메시의 디스크 경로와 링크 로컬 origin 변환을 반환한다 (자기 몸 마스크용).
-
-        반환: {링크명: (메시 GLB 경로(Path), origin 4x4)}. 손 메시(HAND_MESH_URL_PREFIX 경로)는 HAND_MESH_DIR, 나머지는 RBY1_MESH_DIR.
-        """
-        meshes = {}
-        root = ET.fromstring(xml)
-        for link in root.iter("link"):
-            # visual 메시가 있는 링크만 대상
-            visual = link.find("visual")
-            mesh = visual.find("geometry/mesh") if visual is not None else None
-            if mesh is None:
-                continue
-
-            # 메시 디스크 경로
-            filename = mesh.get("filename", "")
-            mesh_file = filename.split("/")[-1].replace(".dae", ".glb")
-            directory = config.HAND_MESH_DIR if filename.startswith(config.HAND_MESH_URL_PREFIX) else config.RBY1_MESH_DIR
-
-            # 링크 로컬 origin 4x4 변환
-            origin = visual.find("origin")
-            origin_transform = np.eye(4)
-            if origin is not None:
-                rpy = [float(token) for token in origin.get("rpy", "0 0 0").split()]
-                origin_transform[:3, :3] = R.from_euler("xyz", rpy).as_matrix()
-                origin_transform[:3, 3] = [float(token) for token in origin.get("xyz", "0 0 0").split()]
-            meshes[link.get("name")] = (directory / mesh_file, origin_transform)
-        return meshes
-
-    def visual_meshes(self) -> dict:
-        """링크별 (메시 GLB 경로, 링크 로컬 origin 4x4)를 반환한다."""
-        return dict(self._visual_meshes)
-
     # ── 손 ──────────────────────────────────────────────────────────────────
 
     @staticmethod
     def hand_joint_positions(fingers: dict | None) -> dict[str, float]:
-        """손가락 굽힘 {left/right: [6] 0-1}을 손 모델 관절각 {관절명: rad}으로 바꿔 반환한다 (없는 손은 빠진다).
+        """손가락 굽힘 {left/right: [6] 0-1}을 손 모델 관절각 {관절명: rad}으로 바꿔 반환한다.
 
-        순서 [little, ring, middle, index, thumb_bend, thumb_rotate]. 네 손가락은 근위·원위 마디를 같은 각으로
-        굽히고, 엄지는 기준 굽힘 값(모델 기준 자세)에서의 차이에 범위를 곱한다 (config.HAND_*).
+        굽힘 순서는 [little, ring, middle, index, thumb_bend, thumb_rotate]이다.
         """
         joint_positions = {}
         finger_max = np.radians(config.HAND_FINGER_MAX_DEG)
@@ -354,11 +304,9 @@ class RobotModel:
     # ── 시각화 FK (전체 모델) ────────────────────────────────────────────────
 
     def fk_visual(self, named: dict | None, fingers: dict | None = None) -> dict:
-        """관절값·손가락 굽힘으로 visual이 있는 모든 링크의 포즈를 계산해 반환한다.
+        """관절값·손가락 굽힘으로 visual 링크 포즈 {링크명: (pos(3), quat(x,y,z,w))}를 base 프레임으로 반환한다.
 
-        named: {관절명: 각도(rad)} (실로봇 측정값 또는 IK 결과). None이면 ready pose.
-        fingers: {left/right: [6] 굽힘 0-1} — 손 모델 관절각으로 바꿔 함께 반영 (없으면 손은 기준 자세).
-        반환: {링크명: (pos(3), quat(x,y,z,w))} — 로봇 base 프레임.
+        named가 None이면 ready pose, fingers가 없으면 손은 기준 자세다.
         """
         self.full_fk(named, fingers)
         link_poses = {}
@@ -377,9 +325,7 @@ class RobotModel:
     def camera_pose(self, named: dict | None = None) -> tuple[np.ndarray, np.ndarray]:
         """머리 장착 카메라의 광학 프레임 포즈 (pos(3), R(3x3))를 로봇 base 프레임으로 반환한다.
 
-        장착 링크(config.CAMERA_MOUNT_LINK)의 FK에 장착 오프셋·광학 축 대응(config.CAMERA_MOUNT_*)을
-        합성: p = p_link + R_link·t_mount,  R = R_link·R_mount.
-        머리·토르소가 움직이면 값이 바뀌므로 관절값이 갱신될 때마다 다시 호출해야 한다.
+        장착 링크 FK에 config.CAMERA_MOUNT_POS·ROT를 합성한다: p = p_link + R_link·t_mount, R = R_link·R_mount.
         """
         q_full = self.q_full_from_named(named)
         pin.framesForwardKinematics(self._full_model, self._full_data, q_full)
@@ -392,10 +338,7 @@ class RobotModel:
         )
 
     def camera_link_pose(self, named: dict | None = None) -> tuple[np.ndarray, np.ndarray]:
-        """카메라 장착 링크 자체의 포즈 (pos(3), quat(x,y,z,w))를 로봇 base 프레임으로 반환한다.
-
-        VR에서 사용자 시점을 로봇 머리에 붙일 때 쓴다 (광학 축 대응 없이 링크 프레임 그대로).
-        """
+        """카메라 장착 링크 자체의 포즈 (pos(3), quat(x,y,z,w))를 로봇 base 프레임으로 반환한다."""
         q_full = self.q_full_from_named(named)
         pin.framesForwardKinematics(self._full_model, self._full_data, q_full)
         link_placement = self._full_data.oMf[self._full_model.getFrameId(config.CAMERA_MOUNT_LINK)]
@@ -404,10 +347,9 @@ class RobotModel:
     # ── IK 프레임 FK (축소 모델) ────────────────────────────────────────────
 
     def fk_frames(self, q: np.ndarray) -> dict:
-        """축소 모델 관절각 q(14)로 IK 관련 프레임 포즈를 계산해 반환한다.
+        """축소 모델 q(12)로 IK 프레임 포즈 {side: {wrist/flange/elbow/shoulder: (pos, quat)}}를 base 프레임으로 반환한다.
 
-        반환: {side: {wrist/elbow/shoulder: (pos(3), quat(x,y,z,w))}} — 로봇 base 프레임.
-        wrist는 손 TCP 프레임(파지 중심, ee 로컬 HAND_TCP_OFFSET 적용) 포즈다.
+        wrist는 손 TCP 프레임 포즈다.
         """
         pin.framesForwardKinematics(self._model, self._data, q)
         frame_poses = {}
@@ -435,12 +377,7 @@ class RobotModel:
         return self._visuals
 
     def camera_visual_config(self) -> dict:
-        """브라우저 카메라 표시용 메타 {link, origin{pos,quat}(WebXR 기저, 링크 로컬), mesh_base, mesh}를 반환한다.
-
-        D455 GLB는 ROS camera_link 프레임(x=전방, y=좌, z=상 — 장착 링크와 같은 축 규약)으로 구워져 있어
-        링크 로컬 변환은 평행이동(CAMERA_MOUNT_POS)뿐이다. visual origin과 같은 이유로 WebXR 기저로
-        재정의(Cᵀ·T·C)해 보내고, 클라이언트는 로봇 링크 GLB와 동일한 기저 보정 체인으로 붙인다.
-        """
+        """브라우저 카메라 표시용 메타 {link, origin{pos,quat}(WebXR 기저, 링크 로컬), mesh_base, mesh}를 반환한다."""
         webxr_pos, webxr_quat = robot_to_webxr(config.CAMERA_MOUNT_POS, [0.0, 0.0, 0.0, 1.0])
         return {
             "link": config.CAMERA_MOUNT_LINK,
@@ -450,7 +387,7 @@ class RobotModel:
         }
 
     def shoulder_positions(self) -> dict:
-        """ready pose 기준 좌·우 어깨(arm_0 원점) 위치를 반환한다 (토르소 고정이라 상수)."""
+        """ready pose 기준 좌·우 어깨(arm_0 원점) 위치를 반환한다."""
         poses = self.fk_frames(self._q_ready)
         return {side: poses[side]["shoulder"][0] for side in ("left", "right")}
 
@@ -460,10 +397,7 @@ class RobotModel:
         return float(np.linalg.norm(poses["right"]["elbow"][0] - poses["right"]["shoulder"][0]))
 
     def joint_bounds(self) -> tuple[np.ndarray, np.ndarray]:
-        """축소 모델의 관절 하한·상한(rad)을 반환한다.
-
-        URDF 한계에 SAFETY_JOINT_LIMITS(안전 한계)를 교집합으로 적용한다.
-        """
+        """축소 모델의 관절 하한·상한(rad)을 URDF 한계와 SAFETY_JOINT_LIMITS의 교집합으로 반환한다."""
         lower_bounds = self._model.lowerPositionLimit.copy()
         upper_bounds = self._model.upperPositionLimit.copy()
         for name, (safety_lower, safety_upper) in config.SAFETY_JOINT_LIMITS.items():
@@ -501,6 +435,26 @@ class RobotModel:
         """ready pose의 관절값 {관절명: rad}(토르소·양팔·머리)를 반환한다."""
         return dict(self._ready_map)
 
-    def joint_names_in_q_order(self) -> list[str]:
-        """축소 모델 q 벡터 순서대로 관절 이름을 반환한다 (로봇 브리지의 이름 기반 매핑용)."""
-        return [self._model.names[joint_id] for joint_id in range(1, self._model.njoints)]
+    def flange_to_tcp(self) -> dict[str, np.ndarray]:
+        """손별 flange(link_arm_6) → 손 TCP 고정 변환 4x4를 반환한다."""
+        pin.framesForwardKinematics(self._model, self._data, self._q_ready)
+        transforms = {}
+        for side, ids in self._frame_ids.items():
+            flange = self._data.oMf[ids["flange"]]
+            tcp = self._data.oMf[ids["wrist"]]
+            transforms[side] = (flange.inverse() * tcp).homogeneous.copy()
+        return transforms
+
+    def head_gaze_zero(self) -> tuple[float, float]:
+        """ready 토르소·머리 (0, 0)에서 카메라 광축의 (yaw, 아래 방향 pitch)(rad)를 base 프레임 기준으로 반환한다."""
+        # ready 자세에서 머리만 (0, 0)으로 둔 카메라 자세
+        named = dict(self._ready_map)
+        named["head_0"] = 0.0
+        named["head_1"] = 0.0
+        _, cam_rot = self.camera_pose(named)
+
+        # 광축(z)의 yaw·pitch
+        optical_axis = cam_rot[:, 2]
+        yaw = float(np.arctan2(optical_axis[1], optical_axis[0]))
+        pitch = float(-np.arctan2(optical_axis[2], np.hypot(optical_axis[0], optical_axis[1])))
+        return yaw, pitch

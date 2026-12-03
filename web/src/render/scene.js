@@ -1,6 +1,6 @@
 // Babylon.js 기본 씬 구성: 엔진, 데스크톱용 궤도 카메라, 조명, 바닥 그리드, 원점 축.
 // 좌표계: Babylon 기본(왼손, y-up). WebXR 포즈(오른손)는 각 표시 모듈에서 z 반전으로 변환한다
-// (robot_view·human_view·mesh_view 공통 규약).
+// (robot_view·human_view·image_view 공통 규약).
 
 /**
  * 엔진과 씬을 생성해 { engine, scene } 을 반환한다.

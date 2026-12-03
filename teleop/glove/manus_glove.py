@@ -1,16 +1,6 @@
-"""Manus 장갑: SDK Integrated 모드로 서버 PC의 동글에 직접 접속해 조작자 양손의 손가락 굽힘을 측정한다.
+"""Manus 장갑: SDK Integrated 모드로 동글에 직접 접속해 조작자 양손의 키포인트(MediaPipe 순서 21개)를 측정한다.
 
-- MANUS Core 없이 SDK가 동글을 직접 연다 (Integrated). 접속은 SDK 내부 가상 호스트(SDKIntegrated)에 붙는 방식이다
-- 장갑 스레드가 SDK 초기화 → 호스트 접속 → 상태 점검 루프(자동 페어링·로그)를 돈다
-  초기화·접속에 실패하면 config.MANUS_RECONNECT_S 주기로 재시도한다
-- 측정값은 raw skeleton 스트림(손 노드 위치)으로 받는다. 노드 정보(체인 종류·관절 종류)로 손목과
-  손가락별 관절·끝 위치를 골라 MediaPipe 순서 키포인트 21개를 만든다 (노드 정보는 장갑별로 1회 조회해 둔다)
-- landscape에서 페어링·허용된 장갑의 손만 쓴다
-- 키포인트를 손 리타게팅(hand_retargeter.py, dex-retargeting DexPilot)으로 공통 형식 손가락 6개(0=펼침, 1=굽힘)로
-  변환한다. 리타게팅은 손별로 config.HAND_RETARGET_RATE_HZ 이하로 돈다
-- SDK가 없으면(이미지 미설치) 장갑은 비활성이고 서버는 계속 돈다 — 손가락은 조작 샘플 fingers로 대체된다
-
-SDK 콜백은 SDK 내부 스레드에서 호출되므로 측정값은 락으로 보호하고, 소비자(제어 루프)는 스냅샷만 가져간다.
+손별 키포인트는 SDK 내부 스레드에서 on_keypoints(손 이름, 키포인트(21,3)) 콜백으로 넘긴다 (리타게팅은 glove 서비스의 finger_retarget.py).
 """
 
 import logging
@@ -19,12 +9,14 @@ import time
 
 import numpy as np
 
-from teleop.glove.hand_retargeter import KEYPOINT_COUNT, HandRetargeter
 from teleop.utils import config
 
 logger = logging.getLogger("manus_glove")
 
 SIDES = ("left", "right")
+
+# 손 키포인트 개수 (MediaPipe 순서)
+KEYPOINT_COUNT = 21
 
 # SDK ChainType: 손 체인과 손가락 체인 → 키포인트 시작 인덱스 (엄지 1, 검지 5, 중지 9, 약지 13, 새끼 17)
 _CHAIN_HAND = 13
@@ -95,10 +87,14 @@ def glove_allowed(glove_id: int) -> bool:
 
 
 class ManusGlove:
-    """SDK 접속 스레드와 양손 손가락 측정 상태를 소유한다."""
+    """SDK 접속 스레드와 양손 키포인트 측정 상태를 소유한다."""
 
-    def __init__(self):
-        """상태를 초기화한다. SDK 로드·접속은 start() 이후 장갑 스레드에서 한다."""
+    def __init__(self, on_keypoints=None):
+        """on_keypoints: 손별 키포인트 수신 콜백 (side, keypoints(21,3)) — SDK 내부 스레드에서 호출된다.
+
+        상태를 초기화한다. SDK 로드·접속은 start() 이후 장갑 스레드에서 한다.
+        """
+        self._on_keypoints = on_keypoints
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._initialized = False
@@ -113,24 +109,17 @@ class ManusGlove:
         self._axis_polarity_enum = None
         self._side_enum = None
 
-        # 측정값·장갑 목록 보호용 락 (SDK 콜백 스레드·제어 루프·장갑 스레드 공유)
+        # 측정값·장갑 목록 보호용 락 (SDK 콜백 스레드·장갑 스레드 공유)
         self._lock = threading.Lock()
-
-        # 손별 손 리타게팅 (SDK 콜백 스레드 전용)
-        self._retargeters = {side: HandRetargeter(side) for side in SIDES}
-        # 손별 마지막 리타게팅 시각(monotonic, SDK 콜백 스레드 전용)
-        self._retarget_mono = {side: 0.0 for side in SIDES}
 
         # 장갑별 키포인트 노드 배열 인덱스 {(장갑 id, 노드 수): 인덱스 목록 | None} (SDK 콜백 스레드 전용)
         self._keypoint_nodes: dict[tuple[int, int], list[int] | None] = {}
 
-        # 손별 손가락 굽힘(0-1), 키포인트(21,3), 마지막 수신 시각·키포인트 변화 시각(monotonic)
-        self._fingers: dict[str, list[float] | None] = {side: None for side in SIDES}
+        # 손별 키포인트(21,3), 마지막 수신 시각·키포인트 변화 시각(monotonic)
         self._keypoints: dict[str, np.ndarray | None] = {side: None for side in SIDES}
         self._rx_mono = {side: 0.0 for side in SIDES}
         self._keypoints_changed_mono = {side: 0.0 for side in SIDES}
         self._skeleton_count = 0
-        self._retarget_count = 0
 
         # 통계 주기 동안 버린 항목 수: 미등록 장갑 id, 비유한 위치, 조회 실패·범위를 벗어난 스트림·landscape
         self._unmapped_entry_count = 0
@@ -186,18 +175,6 @@ class ManusGlove:
                 return
             self._thread = None
         logger.info("Manus 장갑 정지")
-
-    def fingers(self) -> dict[str, list[float]]:
-        """신선한(MANUS_STALE_S 이내) 손의 손가락 굽힘 {side: [6] 0-1}를 반환한다 (없는 손은 빠진다)."""
-        now = time.monotonic()
-
-        # 신선한 손만 복사해 반환
-        with self._lock:
-            return {
-                side: list(self._fingers[side])
-                for side in SIDES
-                if self._fingers[side] is not None and now - self._rx_mono[side] < config.MANUS_STALE_S
-            }
 
     # ── 장갑 스레드 ──────────────────────────────────────────────────────────
 
@@ -384,7 +361,7 @@ class ManusGlove:
             logger.warning("Manus 동글은 인식됐으나 장갑 없음 — 장갑 전원·페어링·수신 거리 확인")
 
     def _log_stats(self):
-        """주기적으로 수신·리타게팅 주기, 배터리, 손별 손 크기·굽힘, 버린 항목, 값 고정을 로그로 남긴다. 반환값 없음."""
+        """주기적으로 수신 주기, 배터리, 손별 손 크기, 버린 항목, 값 고정을 로그로 남긴다. 반환값 없음."""
         # 통계 주기 확인
         now = time.monotonic()
         if now - self._stats_t < config.MANUS_STATS_INTERVAL_S:
@@ -395,9 +372,7 @@ class ManusGlove:
         # 카운터·측정값 스냅샷 후 카운터 초기화
         with self._lock:
             skeleton_rate_hz = self._skeleton_count / elapsed_s
-            retarget_rate_hz = self._retarget_count / elapsed_s
             self._skeleton_count = 0
-            self._retarget_count = 0
             dropped_counts = (self._unmapped_entry_count, self._nonfinite_count, self._invalid_stream_count)
             self._unmapped_entry_count = 0
             self._nonfinite_count = 0
@@ -406,19 +381,18 @@ class ManusGlove:
             snapshot = {
                 side: (
                     self._keypoints[side],
-                    self._fingers[side],
                     now - self._rx_mono[side],
                     now - self._keypoints_changed_mono[side],
                 )
                 for side in SIDES
             }
 
-        # 손별 상태: 손 크기(손목→중지 끝, cm) / 굽힘(0-1) little ring middle index thumb_bend thumb_rotate
+        # 손별 상태: 배터리, 손 크기(손목→중지 끝, cm)
         side_texts = []
         frozen_sides = []
         for side in SIDES:
-            keypoints, fingers, age_s, unchanged_s = snapshot[side]
-            if keypoints is None or fingers is None or age_s >= config.MANUS_STALE_S:
+            keypoints, age_s, unchanged_s = snapshot[side]
+            if keypoints is None or age_s >= config.MANUS_STALE_S:
                 side_texts.append(f"{side}: 미수신")
                 continue
             if unchanged_s >= config.MANUS_FROZEN_WARN_S:
@@ -426,11 +400,8 @@ class ManusGlove:
             battery_percent = battery_by_side.get(side)
             battery_text = "?" if battery_percent is None else str(battery_percent)
             hand_length_cm = 100.0 * float(np.linalg.norm(keypoints[_MIDDLE_TIP_KEYPOINT] - keypoints[_WRIST_KEYPOINT]))
-            finger_text = " ".join(f"{finger:.2f}" for finger in fingers)
-            side_texts.append(f"{side}(배터리 {battery_text}%): 손 크기 {hand_length_cm:.1f}cm 굽힘[{finger_text}]")
-        logger.info(
-            f"Manus raw skeleton {skeleton_rate_hz:.1f} Hz, 리타게팅 {retarget_rate_hz:.1f} Hz | " + " | ".join(side_texts)
-        )
+            side_texts.append(f"{side}(배터리 {battery_text}%): 손 크기 {hand_length_cm:.1f}cm")
+        logger.info(f"Manus raw skeleton {skeleton_rate_hz:.1f} Hz | " + " | ".join(side_texts))
 
         # 버린 항목 경고
         unmapped_count, nonfinite_count, invalid_count = dropped_counts
@@ -447,7 +418,7 @@ class ManusGlove:
     # ── SDK 콜백 (SDK 내부 스레드) ───────────────────────────────────────────
 
     def _on_raw_skeleton(self, stream_info):
-        """raw skeleton 스트림을 손별 키포인트로 만들고 리타게팅해 굽힘으로 보관한다. 반환값 없음."""
+        """raw skeleton 스트림을 손별 키포인트로 만들어 보관하고 on_keypoints로 넘긴다. 반환값 없음."""
         try:
             now = time.monotonic()
             with self._lock:
@@ -469,30 +440,22 @@ class ManusGlove:
                 elif keypoints is not None:
                     keypoints_by_side[status] = keypoints
 
-            # 손별 리타게팅 (주기 상한, 미수신 뒤 재개면 리타게팅 상태 초기화)
-            fingers_by_side = {}
-            for side in keypoints_by_side:
-                if now - self._retarget_mono[side] < 1.0 / config.HAND_RETARGET_RATE_HZ:
-                    continue
-                if now - self._rx_mono[side] >= config.MANUS_STALE_S:
-                    self._retargeters[side].reset()
-                fingers_by_side[side] = self._retargeters[side].retarget(keypoints_by_side[side])
-                self._retarget_mono[side] = now
-
-            # 손별 키포인트·굽힘·수신 시각과 카운터 보관
+            # 손별 키포인트·수신 시각과 카운터 보관
             with self._lock:
                 for side, keypoints in keypoints_by_side.items():
                     if self._keypoints[side] is None or not np.array_equal(keypoints, self._keypoints[side]):
                         self._keypoints_changed_mono[side] = now
                     self._keypoints[side] = keypoints
                     self._rx_mono[side] = now
-                for side, fingers in fingers_by_side.items():
-                    self._fingers[side] = fingers
                 self._skeleton_count += 1
-                self._retarget_count += len(fingers_by_side)
                 self._unmapped_entry_count += unmapped_count
                 self._nonfinite_count += nonfinite_count
                 self._invalid_stream_count += invalid_count
+
+            # 손별 키포인트를 수신 콜백으로 전달
+            if self._on_keypoints is not None:
+                for side, keypoints in keypoints_by_side.items():
+                    self._on_keypoints(side, keypoints)
         except Exception as e:
             logger.error(f"raw skeleton 콜백 오류: {type(e).__name__}: {e}")
 

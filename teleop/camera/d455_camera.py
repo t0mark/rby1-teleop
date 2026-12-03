@@ -1,12 +1,6 @@
-"""RealSense D455 캡처: 장치를 열고 백그라운드 스레드에서 depth·color를 받아 최신 프레임을 보관한다.
+"""RealSense D455 캡처: 백그라운드 스레드에서 color(와 color에 정렬·후처리한 depth)를 받아 최신 프레임을 보관한다.
+
 장치가 끊기면(USB 재연결 등) 캡처 스레드가 파이프라인을 다시 열 때까지 재시도한다.
-
-pyrealsense2 wait_for_frames는 블로킹이라 asyncio 루프 밖(스레드)에서 돌리고,
-소비자(인식 서비스)는 latest()로 스냅샷만 가져간다. depth는 color에 정렬해 두므로
-같은 픽셀 좌표로 색상·깊이를 함께 쓸 수 있다 (한 번 정렬해 모든 소비자가 공유).
-
-depth 품질: 장치 프리셋(config.CAMERA_DEPTH_PRESET)으로 신뢰도 낮은 깊이를 거르고, 정렬된 depth에
-RealSense 후처리(disparity 변환 → 공간 필터 → 시간 필터 → depth 복원)를 적용해 노이즈를 줄인다.
 """
 
 import logging
@@ -90,15 +84,17 @@ class D455Camera(FrameSource):
 
     def _open_pipeline(self):
         """파이프라인을 열고 depth 스케일·내부 파라미터를 확보한다. 반환값 없음 (실패 시 RuntimeError)."""
-        # depth(z16)·color(rgb8) 스트림을 같은 해상도로 열기
+        # color(rgb8) 스트림과 (depth 사용 시) depth(z16) 스트림을 같은 해상도로 열기
         stream_config = rs.config()
-        stream_config.enable_stream(rs.stream.depth, self._width, self._height, rs.format.z16, self._fps)
+        if config.CAMERA_DEPTH_ENABLED:
+            stream_config.enable_stream(rs.stream.depth, self._width, self._height, rs.format.z16, self._fps)
         stream_config.enable_stream(rs.stream.color, self._width, self._height, rs.format.rgb8, self._fps)
         pipeline = rs.pipeline()
         profile = pipeline.start(stream_config)
 
-        # depth 프리셋 적용 (실패하면 장치 기본 설정으로 진행)
-        self._apply_depth_preset(profile.get_device().first_depth_sensor())
+        # depth 프리셋 적용 (depth 사용 시, 실패하면 장치 기본 설정으로 진행)
+        if config.CAMERA_DEPTH_ENABLED:
+            self._apply_depth_preset(profile.get_device().first_depth_sensor())
 
         # depth 스케일(원시값 → m), color 내부 파라미터, 시리얼 조회 (실패 시 파이프라인 정지)
         try:
@@ -120,6 +116,7 @@ class D455Camera(FrameSource):
 
         logger.info(
             f"D455 시작: {serial_number} {self._width}x{self._height}@{self._fps}, "
+            f"depth {'사용' if config.CAMERA_DEPTH_ENABLED else '끔(color만)'}, "
             f"fx={color_intr.fx:.1f} fy={color_intr.fy:.1f}, "
             f"왜곡 {self._intrinsics.distortion_model} {self._intrinsics.distortion_coeffs}"
         )
@@ -138,7 +135,7 @@ class D455Camera(FrameSource):
         temporal_filter.set_option(rs.option.filter_smooth_alpha, config.CAMERA_TEMPORAL_ALPHA)
         temporal_filter.set_option(rs.option.filter_smooth_delta, config.CAMERA_TEMPORAL_DELTA)
 
-        # disparity 영역에서 평활 (먼 거리 노이즈를 거리 비례로 다룬다)
+        # disparity 변환 → 공간 필터 → 시간 필터 → depth 복원 순서의 필터 체인
         return [rs.disparity_transform(True), spatial_filter, temporal_filter, rs.disparity_transform(False)]
 
     @staticmethod
@@ -218,6 +215,16 @@ class D455Camera(FrameSource):
 
         # 프레임셋 수신 직후 시각을 프레임 시각으로 기록
         received_t_mono = time.monotonic()
+
+        # depth를 쓰지 않으면 color만 복사해 최신 프레임 교체
+        if not config.CAMERA_DEPTH_ENABLED:
+            color_frame = frames.get_color_frame()
+            if not color_frame:
+                self._stats_drop_count += 1
+                return
+            self._publish_frame(None, np.asanyarray(color_frame.get_data()).copy(), received_t_mono)
+            self._stats_count += 1
+            return
 
         # depth를 color 화소 격자에 정렬, 한쪽이 없는 프레임셋은 드롭 수로 집계하고 버린다
         aligned = self._align.process(frames)

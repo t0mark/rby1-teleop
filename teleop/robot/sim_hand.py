@@ -1,9 +1,8 @@
 """시뮬 손: HandBackend 계약을 하드웨어 없이 구현한다 (dev 모드용 다지 손 대체).
 
-가짜 호밍 지연(config.SIM_HAND_HOMING_S) 뒤 ready가 되어, 상위의 "준비 전 상태" 처리
-(fingers None → 대체 공급자 폴백, set_fingers 무시)까지 실기기와 같은 순서로 자극한다.
-측정값은 목표를 1차 지연(config.SIM_HAND_TAU)으로 따라가 손가락이 서서히 움직이는 모습을 재현한다.
-    measured += (target − measured) · (1 − exp(−dt/τ))   (측정값을 읽을 때 경과 시간만큼 진행)
+가짜 호밍 지연(config.SIM_HAND_HOMING_S) 뒤 ready가 되고, 준비 전에는 fingers()가 None, set_fingers()는 무시된다.
+측정값은 읽을 때 경과 시간만큼 목표를 1차 지연(config.SIM_HAND_TAU)으로 따라간다.
+    measured += (target − measured) · (1 − exp(−dt/τ))
 """
 
 import logging
@@ -46,6 +45,7 @@ class SimHand(HandBackend):
 
     def start(self):
         """가짜 호밍을 백그라운드에서 시작한다. 반환값 없음."""
+        # 호밍 스레드 시작
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._home, name="sim-hand-homing", daemon=True)
         self._thread.start()
@@ -58,11 +58,13 @@ class SimHand(HandBackend):
             self._thread.join(timeout=1.0)
             self._thread = None
 
+        # 준비 상태 해제
         self._ready = False
         logger.info("시뮬 손 정지")
 
     def _home(self):
         """호밍 지연 후 ready로 전환한다 (스레드 본체, 지연 중 정지 요청이면 ready로 바꾸지 않고 종료)."""
+        # 호밍 지연 대기 (정지 요청이면 종료)
         logger.info(f"시뮬 손 호밍 시작 ({self._homing_s:.1f}초)")
         if self._stop_event.wait(self._homing_s):
             logger.info("시뮬 손 호밍 중단 (정지 요청)")
@@ -78,6 +80,8 @@ class SimHand(HandBackend):
         """목표 손가락 굽힘 {left/right: [6] 0-1}를 설정한다 (준비 전이거나 형식이 틀리거나 유한하지 않으면 무시). 반환값 없음."""
         if not self._ready or fingers is None:
             return
+
+        # 측정값을 진행시킨 뒤 손별 목표 갱신
         with self._lock:
             self._advance()
             for side in ("left", "right"):
@@ -94,6 +98,8 @@ class SimHand(HandBackend):
         """측정 손가락 굽힘 스냅샷을 반환한다 (준비 전이면 None)."""
         if not self._ready:
             return None
+
+        # 측정값을 진행시킨 뒤 스냅샷 반환
         with self._lock:
             self._advance()
             return {side: self._measured[side].tolist() for side in ("left", "right")}
@@ -104,5 +110,7 @@ class SimHand(HandBackend):
         now = time.monotonic()
         alpha = 1.0 - math.exp(-(now - self._update_t) / self._tau)
         self._update_t = now
+
+        # 손별 측정값을 목표 쪽으로 진행
         for side in ("left", "right"):
             self._measured[side] += (self._target[side] - self._measured[side]) * alpha

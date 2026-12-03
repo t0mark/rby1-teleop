@@ -1,14 +1,6 @@
-"""양팔 IK 솔버: Pink(Pinocchio 기반 미분 IK)로 손 TCP 포즈를 추종하는 관절 속도를 QP로 풀어 한 스텝 적분한다.
+"""양팔 IK 솔버: Pink(Pinocchio 기반 미분 IK)로 손 TCP 목표를 추종하는 관절 속도를 QP로 풀어 한 스텝 적분한다.
 
-정식화 (매 주기 QP 1회):
-    min_v  Σ_arm ‖J_tcp·v − gain·e_tcp‖²_W  + w_posture·‖v − (q_ready − q)/dt‖² + damping·‖v‖²
-    s.t.   q_lower ≤ q + v·dt ≤ q_upper (URDF ∩ 안전 한계),  |v| ≤ v_max
-    q_next = q ⊕ v·dt
-
-- 손 작업(FrameTask): 손 TCP 프레임(ee + HAND_TCP_OFFSET)의 위치·자세 오차. 위치 비용을 가장 크게 둬 손 위치 정확도를 우선한다
-- 자세 작업(PostureTask): ready pose 쪽으로 약하게 당겨 남는 자유도(팔꿈치 회전)를 정한다
-- 관절 위치·속도 한계는 비용이 아니라 QP 제약이라 해가 한계를 넘지 않는다
-- 클러치 미체결 팔: 손 작업을 넣지 않고, 적분 후 해당 팔 관절각을 이전 해로 고정한다
+QP는 손 작업(위치·자세)·ready 자세 유지 작업을 비용으로, 관절 위치(URDF ∩ 안전 한계)·속도 한계를 제약으로 둔다.
 """
 
 import logging
@@ -29,6 +21,7 @@ class ArmIkSolver:
     """IK 전용 축소 모델 사본(한계 적용)과 Pink 작업·한계, solve 호출 상태(이전 해)를 소유한다."""
 
     def __init__(self, robot_model):
+        """robot_model: IK 대상 로봇 모델(RobotModel). 이전 해를 ready 자세로 두고 IK를 구성한다."""
         self._robot_model = robot_model
         self._q_prev = robot_model.q_ready.copy()
 
@@ -49,6 +42,7 @@ class ArmIkSolver:
         # 마지막 sync에서 IK 관절 한계 밖이던 관절명 (상태 변화 로그용)
         self._sync_out_of_bounds = ()
 
+        # IK 모델·작업·한계 구성
         self._build_ik()
 
     @property
@@ -95,12 +89,9 @@ class ArmIkSolver:
         )
 
     def solve(self, targets: dict, dt: float | None = None) -> np.ndarray:
-        """목표 dict로 관절각을 한 스텝 계산해 반환한다 (실패 시 이전 해 유지).
+        """로봇 base 프레임 손 TCP 목표 {side: {wrist_pos(3), wrist_quat(4)} | None}로 관절각을 한 스텝 계산해 반환한다.
 
-        targets: {side: {wrist_pos(3), wrist_quat(4)} | None} — 로봇 base 프레임의 손 TCP 목표.
-        side가 None이면(클러치 미체결) 해당 팔은 관절각을 이전 해 그대로 고정한다.
-        dt: 이전 solve 후 경과 시간(초). QP 적분 스텝으로 사용 (기본: IK 주기,
-        상한: IK 주기 × IK_MAX_DT_FACTOR). 비정상 목표는 해당 팔 미체결(None)로 처리한다.
+        dt: 이전 solve 후 경과 시간(초, 기본 IK 주기). 목표가 None·비정상인 팔은 이전 해로 고정하고, 실패 시 이전 해를 유지한다.
         """
         # 목표 검사: 비정상 목표는 해당 팔 미체결로 처리
         targets = {side: self._validated_target(side, targets.get(side)) for side in ("left", "right")}

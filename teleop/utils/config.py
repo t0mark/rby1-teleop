@@ -3,17 +3,17 @@
 import os
 from pathlib import Path
 
-# 저장소 루트 (이 파일 위치에서 역산, 컨테이너에서는 /workspace)
+# 저장소 루트 경로
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # 초기 실행 모드 (환경 변수 TELEOP_MODE, 기본 dev):
 #   dev = 시뮬 로봇·시뮬 손·합성 카메라로 전체 파이프라인 구동 (하드웨어 불필요)
 #   deploy = 실로봇(gRPC)·Inspire 손·D455 사용 (로봇 내장 PC), 로봇 연결 실패 시 기동 실패
-# 기동 후 웹 데스크톱 뷰의 모드 버튼으로 런타임 전환한다 (main.py의 ModeManager, 전환 실패 시 현재 모드 유지)
+# 기동 후 웹 데스크톱 뷰의 모드 버튼으로 런타임 전환한다 (robot_main.py의 ModeManager, 전환 실패 시 현재 모드 유지)
 TELEOP_MODE = os.environ.get("TELEOP_MODE", "dev")
 
-# 서버 로그 파일 경로와 크기 기준 회전 설정 (파일당 최대 바이트, 보관할 이전 파일 수)
-LOG_FILE = REPO_ROOT / "logs" / "web_api.log"
+# 서비스별 로그 폴더({LOG_DIR}/{서비스 이름}.log)와 회전 설정 (파일당 최대 바이트, 보관할 이전 파일 수)
+LOG_DIR = REPO_ROOT / "logs"
 LOG_MAX_BYTES = 10 * 1024 * 1024
 LOG_BACKUP_COUNT = 5
 
@@ -27,21 +27,17 @@ SIM_HAND_TAU = 0.2
 # 프론트엔드 정적 파일 루트
 WEB_ROOT = REPO_ROOT / "web"
 
-# 자체 서명 인증서 출력 위치 (정적 서빙 루트 밖)
+# 자체 서명 인증서·키 파일 경로
 CERT_DIR = REPO_ROOT / "certs"
 CERT_FILE = CERT_DIR / "server.crt"
 KEY_FILE = CERT_DIR / "server.key"
 
-# 정적 자산 루트: 로봇 모델(rby1a/)과 시각화 에셋(avatar.glb, d455.glb)을 한곳에 모은다.
-# 서버가 /assets/ URL로 서빙한다 (web_server.py)
+# 정적 자산 루트: 로봇 모델(rby1a/)과 시각화 에셋(avatar.glb, d455.glb), /assets/ URL로 서빙한다 (web_server.py)
 ASSETS_DIR = REPO_ROOT / "assets"
 # 정적 자산 서빙 라우트 경로
 ASSETS_ROUTE_PREFIX = "/assets/"
 
-# RBY1 모델: IK용 URDF와 브라우저 시각화용 GLB 메시 (assets/rby1a, 약 14MB — rby1-sdk v0.9.1의
-# rby1a/urdf에서 model.urdf와 glb만 추린 것. dae는 미사용: pinocchio는 URDF XML만 파싱하고
-# 브라우저는 glb만 그린다). 저장소 상대경로라 어디서든 동작하고, 환경 변수로 덮어쓸 수 있다.
-# SDK를 올릴 때는 pip 버전과 같은 태그의 models/rby1a로 이 폴더를 갱신할 것 (버전 어긋남 주의)
+# RBY1 모델 폴더(환경 변수 RBY1_MODEL_ROOT로 덮어쓰기 가능)와 IK용 URDF·브라우저 시각화용 GLB 메시 경로
 RBY1_MODEL_ROOT = Path(os.environ.get("RBY1_MODEL_ROOT", str(ASSETS_DIR / "rby1a")))
 RBY1_URDF = RBY1_MODEL_ROOT / "urdf" / "model.urdf"
 RBY1_MESH_DIR = RBY1_URDF.parent / "meshes"
@@ -50,11 +46,10 @@ MESH_ROUTE_PREFIX = "/models/"
 # 브라우저에 보내는 RBY1 메시 URL 접두어 (index.html 기준 상대 경로)
 MESH_URL_PREFIX = "models/"
 
-# Inspire RH56E2 손 모델: RBY1 URDF의 그리퍼 자리(ee_right/ee_left)에 붙일 손 URDF 조각·메시 경로와 메시 URL 접두어
+# Inspire RH56E2 손 모델: RBY1 URDF의 그리퍼 자리(ee_right/ee_left)에 붙일 손 URDF 조각 경로와 메시 URL 접두어
 HAND_MODEL_DIR = ASSETS_DIR / "inspire_hand"
-HAND_MESH_DIR = HAND_MODEL_DIR / "meshes"
 HAND_MESH_URL_PREFIX = "assets/inspire_hand/meshes/"
-# 손가락 굽힘(0-1) → 손 모델 관절각: 네 손가락 마디별 최대 각(deg)
+# 손가락 굽힘(0-1) → 손 모델 관절각 변환: 네 손가락 마디별 최대 각(deg)
 HAND_FINGER_MAX_DEG = 80.0
 # 엄지 회전·굽힘: (모델 기준 자세의 굽힘 값, 전체 각도 범위 deg)
 HAND_THUMB_ROTATE = (0.7, 75.0)
@@ -71,28 +66,26 @@ HTTP_REDIRECT_PORT = 80
 # WebRTC 시그널링 경로: SDP offer를 POST하면 answer를 JSON으로 반환한다
 RTC_OFFER_PATH = "/rtc/offer"
 
-# state 채널 송신 대기 바이트 상한: 초과한 피어에는 robot_state 등 방송을 건너뛴다
+# state 채널 송신 대기 상한(바이트): 초과한 피어에는 robot_state 등 방송을 건너뛴다
 RTC_STATE_BUFFER_LIMIT_BYTES = 256 * 1024
-# mesh 채널 송신 대기 바이트 경고 기준: 초과하면 경고 로그만 남긴다
-RTC_MESH_BUFFER_WARN_BYTES = 8 * 1024 * 1024
+# image 채널 송신 대기 상한(바이트): 초과한 피어에는 카메라 영상 프레임을 건너뛴다
+RTC_IMAGE_BUFFER_LIMIT_BYTES = 512 * 1024
 
 # 포즈 파이프라인 상태 로그 주기(초)와 샘플 신선도 한계(초, 초과 시 IK 입력 무효)
 POSE_STATS_INTERVAL_S = 5.0
 POSE_STALE_S = 0.5
 
-# 손 TCP(파지 중심)의 ee 프레임 로컬 오프셋(m): 장착면에서 손바닥 앞 파지 중심까지 (RH56E2 STEP 실측)
-# 사용자 손(grip 중심)이 이 지점에 매핑된다
-HAND_TCP_OFFSET = (-0.035, 0.0, -0.11)
+# 손 TCP(파지 중심)의 ee 프레임 로컬 오프셋(m): 사용자 손(grip 중심)이 이 지점에 매핑된다
+HAND_TCP_OFFSET = (-0.035, 0.0, -0.122)
 
-# IK 주기(Hz)
-IK_RATE_HZ = 30.0
+# IK 기준 주기(Hz): 속도 제한 스텝 시간 계산에 쓴다
+IK_RATE_HZ = 100.0
 
 # IK(Pink 미분 IK) 작업 비용: 손 TCP 위치(1/m)·손 자세(1/rad)·ready 자세 유지(1/rad)
-# 위치 비용을 가장 크게 두어 손 위치 정확도를 우선하고, ready 자세 유지는 남는 자유도(팔꿈치)만 정한다
 IK_POSITION_COST = 1.0
 IK_ORIENTATION_COST = 0.3
 IK_POSTURE_COST = 1e-3
-# IK 손 작업의 Levenberg-Marquardt 감쇠 (특이 자세 근처 관절 속도 폭주 방지)
+# IK 손 작업의 Levenberg-Marquardt 감쇠
 IK_LM_DAMPING = 1e-3
 # IK QP 솔버 이름(qpsolvers)과 전체 감쇠
 IK_QP_SOLVER = "daqp"
@@ -101,8 +94,8 @@ IK_DAMPING = 1e-6
 IK_CONFIG_LIMIT_GAIN = 0.5
 
 # 팔 관절 속도 상한(rad/s): URDF velocity × IK_VEL_FRACTION, 전역 상한 IK_MAX_JOINT_VEL
-IK_VEL_FRACTION = 0.5
-IK_MAX_JOINT_VEL = 1.5
+IK_VEL_FRACTION = 0.7
+IK_MAX_JOINT_VEL = 2.0
 
 # 속도 제한 스텝에 쓰는 경과 시간 상한 = IK 주기(1 / IK_RATE_HZ) × 이 배수
 IK_MAX_DT_FACTOR = 2.0
@@ -114,13 +107,16 @@ IK_WARN_INTERVAL_S = 1.0
 SAFETY_JOINT_LIMITS = {
     "right_arm_3": (-2.6, -0.5),
     "left_arm_3": (-2.6, -0.5),
+    "right_arm_4": (-1.571, 1.571),
+    "left_arm_4": (-1.571, 1.571),
+    "right_arm_5": (-1.396, 1.396),
+    "left_arm_5": (-1.396, 1.396),
 }
 
-# 사람→로봇 팔 매핑: 클러치 델타 방식 (1m = 1m)
+# 사람→로봇 팔 이동량 배율 (1.0 = 사람 1 m 이동 시 로봇 1 m 이동)
 ARM_SCALE = 1.0
 
-# Quest 직결 서버 IP: PC 이더넷 인터페이스를 NetworkManager "공유" 모드로 사용
-# (공유 모드가 PC를 10.42.0.1로 고정하고 Quest에 DHCP 할당). 인증서 SAN 기본값으로도 사용
+# Quest 직결 서버 IP (NetworkManager 공유 모드 주소, 인증서 SAN 기본값)
 DIRECT_LINK_SERVER_IP = "10.42.0.1"
 
 # 실로봇 gRPC 주소 (로봇 내장 PC의 mDNS 호스트명)
@@ -131,10 +127,11 @@ ROBOT_STATE_RATE_HZ = 30.0
 ROBOT_STATE_STALE_S = 0.5
 
 # 실로봇 명령 스트리밍 주기(Hz)
-CONTROL_RATE_HZ = 30.0
-# 명령 minimum_time·control_hold_time = 명령 주기 × 배수
+CONTROL_RATE_HZ = 100.0
+# 명령 minimum_time = 명령 주기 × 배수
 CONTROL_MIN_TIME_FACTOR = 1.01
-CONTROL_HOLD_TIME_FACTOR = 10.0
+# 명령 control_hold_time(초): 새 명령이 끊겨도 마지막 명령을 유지하는 시간
+CONTROL_HOLD_TIME_S = 0.5
 # 명령 전송 타임아웃(ms)
 CONTROL_SEND_TIMEOUT_MS = 200
 # Control Manager unlimited 모드 사용 여부 (활성화 시 관절 펌웨어 한계 검사 생략)
@@ -146,12 +143,17 @@ CONTROL_READY_TIMEOUT_MS = 1000
 # 관절 임피던스 게인 {torso/arm: stiffness(Nm/rad)·토크 제한(Nm)·감쇠비}
 IMPEDANCE_GAINS = {
     "torso": {"stiffness": [500.0] * 6, "torque_limit": [600.0] * 6, "damping_ratio": 0.7},
+    # 팔 관절별 강성(Nm/rad)·토크 제한(Nm)·감쇠비
     "arm": {
-        "stiffness": [80.0, 80.0, 80.0, 60.0, 60.0, 60.0, 60.0],
+        "stiffness": [150.0, 150.0, 150.0, 120.0, 80.0, 80.0, 60.0],
         "torque_limit": [40.0, 40.0, 40.0, 30.0, 30.0, 30.0, 30.0],
         "damping_ratio": 0.85,
     },
 }
+
+# 팔·머리 제어 목표 필터 시간 상수(초): 매 제어 주기 α = 1 − exp(−dt/τ)만큼 최신 목표를 따라간다 (0이면 필터 없음)
+ARM_TARGET_FILTER_TAU_S = 0.05
+HEAD_TARGET_FILTER_TAU_S = 0.1
 
 # 업링크 두절 해제 시간(초): VR 입력이 이 시간 이상 끊기면 제어를 해제한다
 CONTROL_INPUT_TIMEOUT_S = 3.0
@@ -186,13 +188,27 @@ HAND_STATS_INTERVAL_S = 5.0
 # 목표 거부(유한하지 않은 값·준비 전)와 구동 루프 처리 오류 경고의 손별 최소 간격(초)
 HAND_REJECT_LOG_INTERVAL_S = 5.0
 
-# Manus 장갑 (조작자 손가락 입력): SDK Integrated 모드로 서버 PC의 동글에 직접 접속한다
-# SDK 초기화·접속 재시도 대기(초), 장갑 상태 점검(자동 페어링) 주기(초), 상태 로그 주기(초)
+# 손 응답 정지 판정: 실측 각도·힘이 이 시간(초) 동안 완전히 같고 목표와 차이(레지스터 단위)가 아래 값 이상이면
+# 손 내부 컨트롤러 정지로 보고 준비 해제한다 (측정값이 다시 변하면 복귀)
+HAND_FROZEN_S = 3.0
+HAND_FROZEN_MIN_GAP = 50
+
+# robot 서비스: 손 목표(/robot/hand_target) 수신이 이 시간(초)을 넘은 출처는 무시 (glove → manual 우선순위로 선택)
+HAND_TARGET_STALE_S = 0.5
+
+# hand 서비스: 손가락 측정값 발행 주기(Hz)
+HAND_STATE_RATE_HZ = 30.0
+# robot 서비스: 손가락 측정값 수신이 이 시간(초)을 넘으면 측정값 무효
+HAND_STATE_STALE_S = 0.5
+# ROS 링크(서비스 간 토픽 송수신) 상태 로그 주기(초)
+ROS_STATS_INTERVAL_S = 5.0
+
+# Manus 장갑: SDK 초기화·접속 재시도 대기(초), 장갑 상태 점검(자동 페어링) 주기(초), 상태 로그 주기(초)
 MANUS_RECONNECT_S = 2.0
 MANUS_POLL_S = 1.0
 MANUS_STATS_INTERVAL_S = 5.0
 
-# raw skeleton 미수신이 이 시간(초)을 넘은 손은 장갑 값 무효 (조작 샘플 fingers로 대체)
+# raw skeleton 미수신이 이 시간(초)을 넘은 손은 상태 로그에 미수신으로 표시
 MANUS_STALE_S = 0.5
 
 # 손 키포인트가 이 시간(초) 이상 완전히 같으면 경고 로그 (값은 계속 사용)
@@ -204,13 +220,19 @@ MANUS_ALLOWED_GLOVE_IDS: tuple[int, ...] = ()
 
 # 손 리타게팅(dex-retargeting DexPilot): 손별 최대 계산 주기(Hz)
 HAND_RETARGET_RATE_HZ = 50.0
+# 손 리타게팅: 키포인트 미수신이 이 시간(초)을 넘은 손은 미수신으로 처리
+HAND_RETARGET_STALE_S = 0.5
+# 손 리타게팅 상태 로그 주기(초)
+HAND_RETARGET_STATS_INTERVAL_S = 5.0
 # 손 리타게팅용 Inspire 손 URDF 폴더 (dex-urdf, 손끝 링크·mimic 관절 포함, 계산 전용)
 HAND_RETARGET_URDF_DIR = HAND_MODEL_DIR / "retarget"
-# 사람 손 → 로봇 손 크기 배율 (Inspire 손이 사람 손보다 크다)
+# 사람 손 → 로봇 손 크기 배율
 HAND_RETARGET_SCALING = 1.15
 # 리타게팅 결과 저역 통과 필터 계수 (작을수록 부드럽고 지연이 크다)
 HAND_RETARGET_LOW_PASS_ALPHA = 0.2
 
+# 카메라 depth 사용 여부 (끄면 color만 캡처: D455 depth 스트림·정렬·후처리와 합성 depth 계산 생략, 프레임 depth = None)
+CAMERA_DEPTH_ENABLED = False
 # 카메라 캡처: depth·color 공통 해상도(픽셀)·프레임률(Hz), 프레임률 로그 주기(초)
 CAMERA_WIDTH = 640
 CAMERA_HEIGHT = 480
@@ -221,7 +243,7 @@ CAMERA_RECONNECT_S = 2.0
 # D455 프레임셋 수신 대기 한도(ms), 캡처 스레드 정지 대기 여유(초)
 CAMERA_FRAME_TIMEOUT_MS = 2000
 CAMERA_STOP_MARGIN_S = 3.0
-# D455 depth 프리셋 (pyrealsense2 rs400_visual_preset 이름): high_accuracy는 신뢰도 낮은 깊이를 버린다
+# D455 depth 프리셋 (pyrealsense2 rs400_visual_preset 이름)
 CAMERA_DEPTH_PRESET = "high_accuracy"
 # D455 depth 후처리: 공간 필터 (평활 강도 0.25-1, 경계 보존 기준 1-50, 반복 1-5)
 CAMERA_SPATIAL_ALPHA = 0.5
@@ -231,76 +253,23 @@ CAMERA_SPATIAL_MAGNITUDE = 2
 CAMERA_TEMPORAL_ALPHA = 0.4
 CAMERA_TEMPORAL_DELTA = 20
 
-# 카메라 장착: 머리 팬틸트 끝 링크(link_head_2) 기준 depth 광학 프레임 포즈 (POS: m, ROT: 열 = 광학 x·y·z 축).
-# 광학 프레임(x=우, y=하, z=전방)과 링크 프레임(x=전방, y=좌, z=상)의 대응은 대략
-# link_x ≈ cam_z, link_y ≈ -cam_x, link_z ≈ -cam_y 이다
+# 카메라 장착: 머리 팬틸트 끝 링크(link_head_2) 기준 depth 광학 프레임 포즈 (POS: m, ROT: 열 = 광학 x·y·z 축)
 CAMERA_MOUNT_LINK = "link_head_2"
-CAMERA_MOUNT_POS = (0.0106, 0.045, 0.0752)
+CAMERA_MOUNT_POS = (0.0176, 0.0490, 0.0849)
 CAMERA_MOUNT_ROT = (
-    (-0.10159, 0.04796, 0.99367),
-    (-0.99454, -0.02857, -0.1003),
-    (0.02358, -0.99844, 0.0506),
+    (-0.03915, -0.02766, 0.99885),
+    (-0.99919, -0.00699, -0.03935),
+    (0.00807, -0.99959, -0.02736),
 )
 
-# 가상 로봇의 카메라 표시 메시: Intel realsense-ros의 d455.stl을 camera_link 프레임(m)으로 구운 GLB
-# (assets/, /assets/ URL로 서빙). 원점 = 좌측 IR(depth) 광학 중심, 몸체는 -y(우측)로 124 mm 뻗음
+# 가상 로봇의 카메라 표시 메시 URL 접두어와 파일명 (원점 = 좌측 IR(depth) 광학 중심)
 CAMERA_MESH_URL_PREFIX = "assets/"
 CAMERA_MESH_FILE = "d455.glb"
 
-# 인식(메시 재구성) 처리 주기(Hz): 카메라 프레임에 포즈·마스크를 붙여 TSDF 워커로 넘기는 주기
-PERCEPTION_RATE_HZ = 10.0
-# 작업 영역 상자 (base 프레임 m, (x), (y), (z)): 고해상도 작업 영역 메시 범위 (바닥 z<0.05 제외)
-WORKSPACE_BOX = ((0.05, 1.3), (-0.9, 0.9), (0.05, 1.9))
-
-# 프레임 포즈: 관절 측정 폴링 주기(Hz)
-POSED_JOINT_POLL_HZ = 60.0
-# 프레임 포즈: 관절 측정 이력 보관 길이(초)
-POSED_HISTORY_S = 1.0
-# 프레임 포즈: 머리 관절 속도를 구하는 이력 구간 길이(초)
-POSED_HEAD_SPEED_WINDOW_S = 0.1
-
-# 자기 몸 마스크 링크 그룹 {링크 이름 접두사: 깊이 여유(m)}: 팔·FT 센서는 넓게, 손은 좁게
-SELF_MASK_GROUPS = {
-    ("link_right_arm_", "link_left_arm_", "FT_sensor_"): 0.05,
-    ("right_", "left_"): 0.04,
-}
-# 자기 몸 마스크: 링크 표면 균일 샘플 간격(m)
-SELF_MASK_POINT_SPACING = 0.004
-# 자기 몸 마스크: z-buffer 빈틈 메우기 반경(격자 칸)
-SELF_MASK_FILL_CELLS = 2
-# 자기 몸 마스크: 최종 마스크 팽창 반경(격자 칸)
-SELF_MASK_DILATE_CELLS = 2
-# 픽셀 판정(자기 몸·작업 영역) 격자 스트라이드(픽셀)
-PIXEL_MASK_STRIDE = 2
-
-# TSDF 환경 층: 복셀 크기(m)·블록 생성 깊이 상한(m)
-TSDF_VOXEL = 0.03
-TSDF_DEPTH_MAX = 4.0
-# TSDF 작업 영역 층: 복셀 크기(m)·블록 생성 깊이 상한(m)
-TSDF_WS_VOXEL = 0.006
-TSDF_WS_DEPTH_MAX = 2.5
-# TSDF 공통: 메시 추출 가중치 임계값
-TSDF_WEIGHT_THRESHOLD = 3.0
-# TSDF 공통: 초기 블록 용량 (부족하면 늘어난다)
-TSDF_BLOCK_COUNT = 1000
-# TSDF 공통: 메시 추출·송신 주기(초)
-TSDF_EXTRACT_S = 1.0
-# TSDF 빈 공간 갱신용 관측 깊이 상한(m)
-TSDF_CARVE_DEPTH_MAX = 10.0
-# TSDF 복셀 가중치 상한 (50 = 10 Hz에서 약 5초 분량)
-TSDF_MAX_WEIGHT = 50.0
-# TSDF 워커 프로세스가 쓸 CPU 코어 수 (사용 가능한 코어 중 뒤쪽 번호)
-TSDF_WORKER_CPUS = 4
-# TSDF 워커 프로세스가 죽었을 때 재시작을 시도하는 최소 간격(초)
-TSDF_WORKER_RESTART_S = 5.0
-# TSDF 입력에서 제외할 머리 관절 속도 상한(rad/s)
-TSDF_MAX_HEAD_SPEED = 0.3
-
-# 메시 전송 블록 한 변(m): 환경 층·작업 영역 층
-MESH_SPLIT_SIZE = 0.48
-MESH_SPLIT_SIZE_WS = 0.12
-# 블록 변경 판정 요약의 양자화: 정점 위치 간격(m)과 색 채널 유지 비트 수
-MESH_DIGEST_POS_STEP = 0.002
-MESH_DIGEST_COLOR_BITS = 5
-# 메시 패킷 하나의 최대 크기(바이트)
-MESH_MAX_MESSAGE_BYTES = 192 * 1024
+# 카메라 영상 송출: 발행 주기 상한(Hz)과 JPEG 품질(1-95)
+IMAGE_RATE_HZ = 30.0
+IMAGE_JPEG_QUALITY = 80
+# 카메라 영상 송출 상태 로그 주기(초)
+IMAGE_STATS_INTERVAL_S = 5.0
+# VR 카메라 영상 스크린: 카메라 광학 중심에서 스크린까지 거리(m)
+IMAGE_SCREEN_DISTANCE_M = 2.0

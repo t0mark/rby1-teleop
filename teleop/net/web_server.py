@@ -1,12 +1,6 @@
-"""HTTPS 정적 파일 서버 + WebRTC 시그널링 라우트: web/ 프론트엔드 서빙과 offer/answer 교환을 연다.
+"""HTTPS 정적 파일 서버와 WebRTC 시그널링 라우트: web/ 프론트엔드 서빙과 offer/answer 교환을 맡는다.
 
-포트 3개를 연다.
-- 8443: HTTPS 본 포트 (WebRTC 시그널링 POST 포함)
-- 443: HTTPS 별칭 (https://IP 로 접속)
-- 80: HTTP → HTTPS 리다이렉트 (IP만 입력해 접속)
-
-정적 자산 사전 압축(기동 시): 벤더 JS·assets/ 의 큰 파일마다 `<파일>.gz` 형제 파일을 만들어 두면,
-aiohttp 정적 핸들러가 `Accept-Encoding: gzip` 요청에 그것을 대신 보낸다. `web/src/`는 압축 대상에서 제외한다.
+HTTPS 본 포트(8443)·별칭(443)·HTTP 리다이렉트(80)를 열고, 기동 시 벤더 JS·assets/의 큰 파일을 .gz로 사전 압축한다.
 """
 
 import asyncio
@@ -30,13 +24,11 @@ _COMPRESS_MIN_BYTES = 32 * 1024
 
 
 def _compress_dir(root: Path) -> tuple[int, int]:
-    """root 아래 대상 파일마다 `.gz` 형제 파일을 만든다. 반환: (생성 수, 절감 바이트).
-
-    원본이 더 최근이면 다시 만든다. 쓰기 실패한 파일은 경고만 남기고 원본으로 서빙한다.
-    """
+    """root 아래 대상 파일마다 `.gz` 형제 파일을 만든다 (원본이 더 최근이면 재생성). 반환: (생성 수, 절감 바이트)."""
     if not root.is_dir():
         return 0, 0
 
+    # 대상 파일 순회
     created_count = 0
     saved_bytes = 0
     for source in root.rglob("*"):
@@ -83,6 +75,7 @@ class WebAPIServer:
     """aiohttp 기반 HTTPS 서버(+별칭·리다이렉트 포트)를 소유·관리한다 (기동/종료 상태 유지)."""
 
     def __init__(self, rtc_hub: RtcHub, host: str = config.HTTP_HOST, port: int = config.HTTPS_PORT):
+        # WebRTC 허브·바인드 주소, 서버 러너, 443 별칭 기동 여부
         self._hub = rtc_hub
         self._host = host
         self._port = port
@@ -205,6 +198,7 @@ class WebAPIServer:
 
     async def stop(self):
         """서버들을 종료하고 리소스를 해제한다. 반환값 없음."""
+        # 본 서버·리다이렉트 러너 정리
         for runner in (self._runner, self._redirect_runner):
             if runner is not None:
                 await runner.cleanup()

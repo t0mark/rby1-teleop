@@ -1,10 +1,6 @@
-"""합성 RGB-D 소스: D455 없이 FrameSource 계약을 구현한다 (dev 모드용 D455Camera 대체).
+"""합성 RGB-D 소스: dev 모드에서 D455Camera 대신 고정 장면(벽 + 바닥)에 공전하는 구를 합성한 프레임을 공급한다.
 
-고정 장면(벽 + 바닥)에 움직이는 구를 합성해 프레임마다 유효 깊이가 달라지는 프레임을 만든다.
-
-좌표계: 광학 프레임 (x=우, y=하, z=전방, 단위 m). depth는 z-깊이(광축 방향 거리)로,
-소비자(perception DepthProjector)의 역투영 p = z·((u−ppx)/fx, (v−ppy)/fy, 1) 규약과 일치한다.
-내부 파라미터는 D455 640x480 근사값(fx=fy=385)을 해상도에 비례해 쓴다.
+좌표계는 광학 프레임(x=우, y=하, z=전방, m)이고 depth는 z-깊이(광축 방향 거리)다.
 """
 
 import logging
@@ -81,11 +77,7 @@ class SyntheticCamera(FrameSource):
         self._base_depth, self._base_color = self._build_background()
 
     def _build_background(self) -> tuple[np.ndarray, np.ndarray]:
-        """벽·바닥의 깊이(z-깊이)와 색을 계산해 (depth, color)로 반환한다.
-
-        바닥: 광학 중심에서 y=+_FLOOR_DROP 평면. 광선 (nx, ny, 1)·z가 평면에 닿는 z = drop/ny (ny>0).
-        벽보다 가까운 픽셀만 바닥으로 채우고 나머지는 벽 깊이를 쓴다.
-        """
+        """벽·바닥(광학 중심 아래 _FLOOR_DROP 평면)의 깊이(z-깊이)와 색을 계산해 (depth, color)로 반환한다."""
         height, width = self._height, self._width
         depth = np.full((height, width), _WALL_DEPTH, dtype=np.float32)
 
@@ -147,13 +139,12 @@ class SyntheticCamera(FrameSource):
             # 다음 주기까지 대기
             time.sleep(max(0.0, period - (time.monotonic() - frame_t)))
 
-    def _render(self, elapsed_s: float) -> tuple[np.ndarray, np.ndarray]:
-        """시작 후 elapsed_s(초) 시점의 프레임을 합성해 (depth, color)로 반환한다.
+    def _render(self, elapsed_s: float) -> tuple[np.ndarray | None, np.ndarray]:
+        """시작 후 elapsed_s(초) 시점의 프레임(배경 + 근사 돔 깊이의 구)을 합성해 (depth, color)로 반환한다.
 
-        구는 원궤도 중심을 이미지에 투영해 정규화 좌표 거리로 마스크를 만들고, 마스크 안은
-        z = 중심 깊이 − 반지름·√(1 − (거리/각반경)²) 인 근사 돔 깊이로 채운다 (원근 왜곡 무시).
+        config.CAMERA_DEPTH_ENABLED가 꺼져 있으면 depth는 None이다.
         """
-        depth = self._base_depth.copy()
+        depth = self._base_depth.copy() if config.CAMERA_DEPTH_ENABLED else None
         color = self._base_color.copy()
 
         # 구 중심의 공전 (광학 프레임): x는 좌우 원운동, y는 두 배 주기의 상하 요동
@@ -170,7 +161,8 @@ class SyntheticCamera(FrameSource):
         # 마스크 안을 돔 깊이와 음영 색으로 채운다
         if mask.any():
             dome = np.sqrt(1.0 - dist_sq[mask] / (angular_radius * angular_radius)).astype(np.float32)
-            depth[mask] = sphere_z - _SPHERE_RADIUS * dome
+            if depth is not None:
+                depth[mask] = sphere_z - _SPHERE_RADIUS * dome
             shade = (_SPHERE_MIN_SHADE + (1.0 - _SPHERE_MIN_SHADE) * dome)[:, None]
             color[mask] = (np.array(_SPHERE_COLOR, dtype=np.float32)[None, :] * shade).astype(np.uint8)
         return depth, color

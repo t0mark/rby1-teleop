@@ -1,13 +1,6 @@
-"""손 리타게팅: 조작자 손 키포인트 21개를 dex-retargeting(DexPilot)으로 Inspire 손 관절각으로 바꾸고 굽힘 6값으로 정규화한다.
+"""손 리타게팅: 조작자 손 키포인트 21개(MediaPipe 순서, m)를 DexPilot으로 Inspire 손 관절각으로 풀어 굽힘 6값(0-1)으로 정규화한다.
 
-입력 키포인트 순서 (MediaPipe 규약, 위치 m, 오른손 좌표계면 어느 프레임이든 가능):
-    0 손목, 1-4 엄지(CMC·MCP·IP·끝), 5-8 검지(MCP·PIP·DIP·끝), 9-12 중지, 13-16 약지, 17-20 새끼
-처리:
-    1. 손목·검지 MCP·중지 MCP로 손목 프레임을 추정해 MANO 규약(x 손바닥 법선, y 검지 쪽, z 손가락 방향)으로 옮긴다
-       (dex-retargeting 공식 예제와 같은 방식 — 로봇 손 URDF 프레임도 같은 규약)
-    2. DexPilot이 손목→손끝·손끝↔손끝 벡터를 로봇 손 FK와 맞추는 관절각을 푼다 (손끝 사이 관계 보존 → 집기 정확도)
-    3. 구동 관절 6개를 관절 한계로 0-1 정규화해 공통 형식 [little, ring, middle, index, thumb_bend, thumb_rotate]으로 낸다
-       (0 = 펼침·엄지 바깥, 1 = 굽힘·엄지 손바닥 쪽 — Inspire 레지스터 변환은 inspire_hand.py가 한다)
+출력 순서는 [little, ring, middle, index, thumb_bend, thumb_rotate]이다 (0 = 펼침·엄지 바깥, 1 = 굽힘·엄지 손바닥 쪽).
 """
 
 import logging
@@ -20,7 +13,7 @@ from teleop.utils import config
 
 logger = logging.getLogger("hand_retargeter")
 
-# 손목 프레임 → MANO 규약 회전 (dex-retargeting 예제 single_hand_detector.py와 같은 값)
+# 손별 손목 프레임 → MANO 규약(x 손바닥 법선, y 검지 쪽, z 손가락 방향) 회전
 _OPERATOR2MANO = {
     "right": np.array([[0, 0, -1], [-1, 0, 0], [0, 1, 0]], dtype=float),
     "left": np.array([[0, 0, -1], [1, 0, 0], [0, -1, 0]], dtype=float),
@@ -72,9 +65,10 @@ class HandRetargeter:
     """한 손의 dex-retargeting 최적화기(이전 해·저역 통과 상태)와 구동 관절 정규화 범위를 소유한다."""
 
     def __init__(self, side: str):
+        """side: 손 이름(left/right). URDF로 DexPilot 리타게터와 구동 관절 정규화 범위를 만든다."""
         self._side = side
 
-        # DexPilot 리타게팅 구성 (dex-retargeting 공식 Inspire 설정과 같은 관절·링크)
+        # DexPilot 리타게팅 구성
         urdf_path = config.HAND_RETARGET_URDF_DIR / f"inspire_hand_{side}.urdf"
         retargeting_config = RetargetingConfig.from_dict({
             "type": "DexPilot",

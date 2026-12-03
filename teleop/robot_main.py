@@ -1,18 +1,8 @@
-"""백엔드 엔트리포인트: 공통 스택 조립 + 모드(dev/deploy) 부품의 조립·런타임 전환.
+"""robot 서비스 엔트리포인트: 조작자 링크·IK 스택을 조립하고 모드(dev/deploy) 부품을 기동·런타임 전환한다.
 
-사용법 (컨테이너 내부):
-    TELEOP_MODE=dev    python -m teleop.main   # 개발: 시뮬 로봇 + 시뮬 손 + 합성 카메라 (기본값)
-    TELEOP_MODE=deploy python -m teleop.main   # 운용: 실로봇(gRPC) + Inspire 손(Modbus TCP) + 실물 D455 (로봇 내장 PC)
-
-TELEOP_MODE는 초기 모드일 뿐이다 — 기동 후에는 웹 데스크톱 뷰의 모드 버튼으로 dev↔deploy를
-런타임 전환할 수 있다 (아래 ModeManager).
-
-구성: [모드 무관] WebRTC 허브(RtcHub — 시그널링·DataChannel 관리) + HTTPS 서버 +
-                  IK 계산기(solver·arm_retargeter 객체) + Manus 장갑(조작자 손가락) — 기동 시 1회 조립
-      [모드 종속] 로봇 백엔드·손·카메라 + 제어기·상태 방송·인식(재구성 메시: 환경·작업 영역) — ModeManager가 소유,
-                  모드가 바뀌면 통째로 교체된다 (허브 자체는 클라이언트 접속을 유지한 채 재사용)
-IK는 스스로 돌지 않는다 — RobotController의 30Hz 루프가 매 주기 solver를 호출한다.
-SIGTERM(docker stop)·SIGINT(Ctrl+C)를 받으면 종료 정리 경로를 거쳐 끝난다.
+사용법 (컨테이너 내부, TELEOP_MODE는 초기 모드):
+    TELEOP_MODE=dev    python -m teleop.robot_main   # 개발: 시뮬 로봇 + 시뮬 손 + 합성 카메라 (기본값)
+    TELEOP_MODE=deploy python -m teleop.robot_main   # 운용: 실로봇(gRPC) + Inspire 손(Modbus TCP) + 실물 D455
 """
 
 import asyncio
@@ -20,48 +10,33 @@ import inspect
 import logging
 import signal
 
-from teleop.glove.manus_glove import ManusGlove
-from teleop.ik.arm_retargeter import ArmRetargeter
+from teleop.camera.image_publisher import ImagePublisher
 from teleop.ik.ik_solver import ArmIkSolver
-from teleop.net.rtc_hub import RtcHub
-from teleop.net.web_server import WebAPIServer
-from teleop.perception.perception_service import PerceptionService
+from teleop.net.operator_link import OperatorLink
+from teleop.robot.remote_hand import RemoteHand
 from teleop.robot.robot_controller import RobotController
 from teleop.robot.robot_model import RobotModel
 from teleop.robot.robot_state_broadcaster import RobotStateBroadcaster
+from teleop.ros.node_runner import RosNodeRunner
 from teleop.utils import config
 from teleop.utils.log import setup_logging
 
-logger = logging.getLogger("main")
+logger = logging.getLogger("robot_main")
 
 
 class ModeManager:
-    """dev/deploy 부품 3종(로봇·손·카메라)과 종속 서비스 3종(상태 방송·명령·인식)을
-    소유하고 런타임 전환을 수행한다.
+    """dev/deploy 부품 3종(로봇·손·카메라)과 종속 서비스 3종(제어기·상태 방송·영상 발행)을 소유하고 런타임 전환을 수행한다.
 
-    전환 절차 (웹의 set_mode 요청 → request_switch):
-        1. 새 부품을 먼저 준비한다 (deploy: 로봇 연결 — 실패하면 현재 모드를 그대로 유지하고 오류만 방송)
-        2. 준비가 되면 제어 중 여부를 다시 확인하고, 기존 서비스 정지 → 기존 부품 해제 → 새 부품 배선 → 서비스 재기동
-        3. 결과를 mode_status로 전 클라이언트에 방송한다 (신규 접속에도 1회 전송)
-
-    안전 규약:
-    - 제어 중(armed)에는 전환을 거부한다 — 먼저 VR을 종료해 제어를 해제해야 한다
-    - deploy 해제 시 스트림만 닫는다 (서보는 켜진 채 현재 자세 유지 — stop 해제와 동일)
-    - 최초 기동이 deploy인데 로봇 연결이 실패하면 SystemExit (폴백 금지, config.TELEOP_MODE 참고)
-    - 전환 전에 래치된 명령은 새 제어기에 넘기지 않는다
+    제어 중에는 전환을 거부하고, 새 부품 준비에 실패하면 현재 모드를 유지한다.
     """
 
-    def __init__(self, rtc_hub, robot_model, solver, arm_retargeter, glove=None):
-        """solver·arm_retargeter: 모드 무관 IK 계산기 — 전환 시 재구성하지 않고 새 제어기에 그대로 넘긴다.
-
-        glove: 모드 무관 조작자 손가락 입력(ManusGlove) — 전환 시에도 유지하고 새 제어기에 그대로 넘긴다.
-        """
+    def __init__(self, ros_node, operator_link, robot_model, solver):
+        """ros_node: 원격 손·영상 발행용 rclpy 노드. operator_link: 종속 서비스가 허브로 쓰는 조작자 링크. solver: 모드 무관 IK 계산기."""
         # 모드 무관 공유 객체
-        self._hub = rtc_hub
+        self._ros_node = ros_node
+        self._hub = operator_link
         self._robot_model = robot_model
         self._solver = solver
-        self._arm_retargeter = arm_retargeter
-        self._glove = glove
 
         # 현재 모드와 모드 종속 부품·서비스 (전환 시 교체)
         self._mode: str | None = None
@@ -70,7 +45,7 @@ class ModeManager:
         self._camera = None
         self._state_broadcaster = None
         self._controller = None
-        self._perception = None
+        self._image_publisher = None
 
         # 전환 진행 여부 (진행 중이면 재요청 무시)
         self._switching = False
@@ -196,17 +171,13 @@ class ModeManager:
             return None, f"부품 준비 예외: {type(e).__name__}: {e}"
 
     def _build_dev(self):
-        """dev 부품(시뮬 로봇·시뮬 손·합성 카메라)을 만들어 ((백엔드, 손, 카메라), None)을 반환한다.
-
-        시뮬 부품은 실패 경로가 없다. 하드웨어 접근 없음.
-        """
+        """dev 부품(시뮬 로봇·원격 손(hand 서비스 시뮬 손)·합성 카메라)을 만들어 ((백엔드, 손, 카메라), None)을 반환한다."""
         # dev 전용 부품 모듈 로드
         from teleop.camera.synthetic_camera import SyntheticCamera
-        from teleop.robot.sim_hand import SimHand
         from teleop.robot.sim_robot import SimRobotBackend
 
-        # 시뮬 로봇·손 연결과 합성 카메라 시작
-        hand = SimHand()
+        # 시뮬 로봇·원격 손 연결과 합성 카메라 시작
+        hand = RemoteHand(self._ros_node, "dev")
         backend = SimRobotBackend(hand=hand)
         backend.connect()
         hand.start()
@@ -215,18 +186,16 @@ class ModeManager:
         return (backend, hand, camera), None
 
     def _build_deploy(self):
-        """deploy 부품(실로봇·실물 손·D455)을 만들어 ((백엔드, 손, 카메라), None)을 반환한다.
+        """deploy 부품(실로봇·원격 손(hand 서비스 Inspire 손)·D455)을 만들어 ((백엔드, 손, 카메라), None)을 반환한다.
 
-        로봇 연결 실패·부품 준비 예외면 이미 만든 부품을 정리하고 (None, 사유) — 호출부가 현재 모드 유지 또는 기동 실패로 처리한다.
-        카메라는 없으면 None (인식만 비활성). 손은 접속에 실패해도 백그라운드에서 재시도한다.
+        실패하면 이미 만든 부품을 정리하고 (None, 사유)를 반환한다. 카메라를 열지 못하면 카메라는 None이다.
         """
         # deploy 전용 부품 모듈 로드 (하드웨어 SDK 의존)
         from teleop.camera.d455_camera import D455Camera
-        from teleop.robot.inspire_hand import InspireHand
         from teleop.robot.rby1_robot import Rby1Backend
 
         # 로봇 연결 (예외로 끝나면 부분 연결을 정리)
-        hand = InspireHand()
+        hand = RemoteHand(self._ros_node, "deploy")
         backend = Rby1Backend(hand=hand)
         try:
             connected = backend.connect()
@@ -237,7 +206,7 @@ class ModeManager:
         if not connected:
             return None, f"로봇({config.ROBOT_ADDRESS}) 연결 실패"
 
-        # 손·카메라 시작 (손 접속 실패는 백그라운드 재시도, 카메라 열기 실패는 카메라 없이 진행)
+        # 원격 손·카메라 시작 (카메라 열기 실패는 카메라 없이 진행)
         camera = None
         try:
             hand.start()
@@ -245,7 +214,7 @@ class ModeManager:
             try:
                 camera.start()
             except RuntimeError as e:
-                logger.warning(f"카메라 시작 실패, 인식(재구성 메시) 비활성: {e}")
+                logger.warning(f"카메라 시작 실패, 영상 발행 비활성: {e}")
                 camera = None
         except Exception as e:
             logger.exception("deploy 부품 준비 중 예외 — 이미 만든 부품 정리")
@@ -297,16 +266,12 @@ class ModeManager:
         return None
 
     def _wire(self, mode: str, parts):
-        """종속 서비스를 만들고, 모두 성공하면 부품·서비스·모드를 보관한다 (기동은 하지 않는다). 반환값 없음.
-
-        시각화는 백엔드 측정값을 그린다. 손 표시는 측정값(손 버스)이 있으면 그것을,
-        없으면(호밍 전·손 없음) 조작 입력(fingers) 쪽을 쓴다.
-        """
+        """종속 서비스를 만들고, 모두 성공하면 부품·서비스·모드를 보관한다 (기동은 하지 않는다). 반환값 없음."""
         backend, hand, camera = parts
 
-        # 종속 서비스 생성: 제어기 → 상태 방송 → 인식(카메라 있을 때만)
+        # 종속 서비스 생성: 제어기 → 상태 방송 → 영상 발행(카메라 있을 때만)
         controller = RobotController(
-            self._hub, self._robot_model, self._solver, self._arm_retargeter, backend, hand, glove=self._glove,
+            self._hub, self._robot_model, self._solver, backend, hand,
         )
         state_broadcaster = RobotStateBroadcaster(
             self._hub, self._robot_model, backend,
@@ -314,8 +279,8 @@ class ModeManager:
             control_source=controller,
             source_name="sim" if mode == "dev" else "robot",
         )
-        perception = (
-            PerceptionService(camera, self._hub, self._robot_model, backend)
+        image_publisher = (
+            ImagePublisher(camera, self._ros_node)
             if camera is not None else None
         )
 
@@ -323,7 +288,7 @@ class ModeManager:
         self._backend, self._hand, self._camera = parts
         self._controller = controller
         self._state_broadcaster = state_broadcaster
-        self._perception = perception
+        self._image_publisher = image_publisher
         self._mode = mode
 
     def _start_services(self):
@@ -333,22 +298,19 @@ class ModeManager:
         if stale_command is not None:
             logger.warning(f"모드 기동 전 래치된 명령 폐기: {stale_command}")
 
-        # 상태 방송 → 제어기 → 인식 순으로 기동
+        # 상태 방송 → 제어기 → 영상 발행 순으로 기동
         self._state_broadcaster.start()
         self._controller.start()
-        if self._perception is not None:
-            self._perception.start()
+        if self._image_publisher is not None:
+            self._image_publisher.start()
 
     async def _teardown(self):
-        """종속 서비스를 멈추고 부품을 해제한다 (없으면 무시, 단계별 실패는 로그만 남김). 반환값 없음.
-
-        명령 서비스 stop이 스트림을 닫고(서보 유지), 백엔드 disconnect가 구독을 정리한다.
-        """
-        # 서비스 정지: 제어기 → 상태 방송 → 인식
+        """종속 서비스를 멈추고 부품을 해제한다 (없으면 무시, 단계별 실패는 로그만 남김). 반환값 없음."""
+        # 서비스 정지: 제어기 → 상태 방송 → 영상 발행
         services = (
             ("제어기", self._controller),
             ("상태 방송", self._state_broadcaster),
-            ("인식", self._perception),
+            ("영상 발행", self._image_publisher),
         )
         for service_name, service in services:
             if service is None:
@@ -359,7 +321,7 @@ class ModeManager:
                 logger.exception(f"{service_name} 정지 실패")
         self._controller = None
         self._state_broadcaster = None
-        self._perception = None
+        self._image_publisher = None
 
         # 부품·모드 보관 해제 후 executor에서 부품 해제
         parts = (self._backend, self._hand, self._camera)
@@ -392,17 +354,14 @@ def request_shutdown(shutdown_event: asyncio.Event, received_signal: signal.Sign
     shutdown_event.set()
 
 
-async def shutdown_services(server, mode_manager, glove, rtc_hub):
-    """서버 → 모드 → 장갑 → 허브 순으로 정리한다 (단계별 실패는 로그만 남기고 다음 단계 진행). 반환값 없음."""
+async def shutdown_services(mode_manager, ros_runner):
+    """모드 → ROS 노드 순으로 정리한다 (단계별 실패는 로그만 남기고 다음 단계 진행). 반환값 없음."""
     loop = asyncio.get_running_loop()
 
     # 정리 단계 목록
     shutdown_steps = (
-        ("HTTPS 서버 정지", server.stop),
         ("모드 부품·서비스 정리", mode_manager.stop),
-        ("Manus 장갑 정지", glove.stop),
-        ("WebRTC 연결 정리", rtc_hub.close_all),
-        ("WebRTC 허브 정지", rtc_hub.stop),
+        ("ROS 노드 정지", ros_runner.stop),
     )
 
     # 단계별 정리: 코루틴은 직접 await, 블로킹 함수는 executor에서
@@ -421,22 +380,20 @@ async def run():
     """공통 스택을 조립·기동하고 종료 신호(SIGTERM·SIGINT)까지 대기한다. 반환값 없음."""
     logger.info(f"초기 실행 모드: {config.TELEOP_MODE} (웹 데스크톱 뷰에서 런타임 전환 가능)")
 
-    # IK 스택 조립: 모델 로드 → 솔버(Pink) 구성 → 팔 리타게터
+    # ROS 노드 생성 (조작자 링크·원격 손의 발행·구독용)
+    ros_runner = RosNodeRunner("robot")
+
+    # IK 스택 조립: 모델 로드 → 솔버(Pink) 구성
     robot_model = RobotModel()
     solver = ArmIkSolver(robot_model)
-    arm_retargeter = ArmRetargeter()
 
-    # WebRTC 허브와 HTTPS 서버 생성
-    rtc_hub = RtcHub()
-    server = WebAPIServer(rtc_hub)
+    # 제어 인터페이스 링크 생성
+    operator_link = OperatorLink(ros_runner.node)
 
-    # 모드 무관 조작자 손가락 입력(Manus 장갑) 생성
-    glove = ManusGlove()
-
-    # 모드 매니저 생성과 허브의 set_mode 요청·제어 중 조회 연결
-    mode_manager = ModeManager(rtc_hub, robot_model, solver, arm_retargeter, glove=glove)
-    rtc_hub.on_set_mode = mode_manager.request_switch
-    rtc_hub.armed_provider = mode_manager.is_armed
+    # 모드 매니저 생성과 조작자 링크의 set_mode 요청·제어 중 조회 연결
+    mode_manager = ModeManager(ros_runner.node, operator_link, robot_model, solver)
+    operator_link.on_set_mode = mode_manager.request_switch
+    operator_link.armed_provider = mode_manager.is_armed
 
     # SIGTERM·SIGINT 수신 시 종료 이벤트를 세워 정리 경로로 진입
     shutdown_event = asyncio.Event()
@@ -446,21 +403,20 @@ async def run():
 
     # 기동 후 종료 시그널 대기, 종료·실패 시 정리
     try:
-        glove.start()
-        rtc_hub.start()
+        operator_link.start()
+        ros_runner.start()
         await mode_manager.start(config.TELEOP_MODE)
-        await server.start()
-        logger.info("서버 기동 완료 — 종료 시그널 대기")
+        logger.info("robot 서비스 기동 완료 — 종료 시그널 대기")
         await shutdown_event.wait()
     finally:
-        await shutdown_services(server, mode_manager, glove, rtc_hub)
+        await shutdown_services(mode_manager, ros_runner)
 
 
 def main():
     """로깅을 초기화하고 asyncio 루프를 실행한다."""
-    setup_logging(log_file=config.LOG_FILE)
+    setup_logging(log_file=config.LOG_DIR / "robot.log")
 
-    # 서버 실행과 종료 사유 로그
+    # 서비스 실행과 종료 사유 로그
     try:
         asyncio.run(run())
     except KeyboardInterrupt:
@@ -469,7 +425,7 @@ def main():
         logger.critical(f"기동 실패로 종료: {e}")
         raise
     except Exception:
-        logger.exception("서버 비정상 종료")
+        logger.exception("robot 서비스 비정상 종료")
         raise
 
 

@@ -1,14 +1,12 @@
-"""로봇 백엔드 추상 인터페이스.
+"""로봇 백엔드 추상 인터페이스: 관절 공급자(JointSource), 로봇 본체(RobotBackend), 손(HandBackend).
 
-다른 로봇을 붙이거나 실로봇 없이 시뮬레이션으로 돌릴 때 상위 서비스를 바꾸지 않기 위한 경계다.
-관절값은 항상 {관절명: 각도(rad)} 사전으로 주고받는다 — SDK와 URDF의 관절 순서가 다르고
-(SDK는 torso→right→left, pinocchio 축소 모델은 left 먼저) 인덱스로 다루면 좌우가 뒤바뀐다.
+관절값은 항상 {관절명: 각도(rad)} 사전으로 주고받는다.
 
-제어 경로는 세 단계로 나뉜다.
-    prepare_control()  전원·서보·Control Manager를 명령 수신 가능 상태로 만든다 (1회, 블로킹)
+제어 경로
+    prepare_control()  전원·서보·Control Manager를 명령 수신 가능 상태로 만든다 (블로킹)
     start_stream()     연속 명령 스트림을 연다 (제어 시작마다)
-    send_targets()     목표 관절각을 한 주기 보낸다 (30 Hz)
-    stop_stream()      스트림을 닫는다 — 로봇은 서보가 잡은 채 현재 자세를 유지한다
+    send_targets()     목표 관절각을 한 주기 보낸다 (CONTROL_RATE_HZ)
+    stop_stream()      스트림을 닫는다 (로봇은 서보가 잡은 채 현재 자세 유지)
 """
 
 from abc import ABC, abstractmethod
@@ -19,17 +17,11 @@ class JointSource(ABC):
 
     @abstractmethod
     def joint_positions(self) -> dict[str, float] | None:
-        """최신 관절값 {관절명: 각도(rad)}를 반환한다. 아직 값이 없거나 갱신이 끊겨 오래됐으면 None.
-
-        URDF 관절명과 같은 이름을 써야 한다 (torso_0-5, right_arm_0-6, left_arm_0-6, head_0-1 등).
-        """
+        """최신 관절값 {URDF 관절명: 각도(rad)}를 반환한다 (값이 없거나 오래됐으면 None)."""
 
     @abstractmethod
     def hand_fingers(self) -> dict[str, list[float]] | None:
-        """손가락 측정 굽힘 {left/right: [6] 0(펼침)-1(굽힘)}를 반환한다. 값이 없으면 None.
-
-        순서: [little, ring, middle, index, thumb_bend, thumb_rotate].
-        """
+        """손가락 측정 굽힘 {left/right: [6] 0(펼침)-1(굽힘)}를 반환한다 (값이 없으면 None)."""
 
 
 class RobotBackend(JointSource):
@@ -62,11 +54,7 @@ class RobotBackend(JointSource):
 
     @abstractmethod
     def send_targets(self, named: dict[str, float], dt: float) -> bool:
-        """한 주기의 목표를 보낸다. 반환: 성공 여부 (실패면 스트림이 이미 닫힌 상태).
-
-        named: 몸통 관절(torso·양팔·머리) 목표 {관절명: rad}.
-        dt: 명령 주기(초) — minimum_time·hold_time 계산에 쓴다.
-        """
+        """한 주기의 목표 named {관절명: rad}(torso·양팔·머리)를 보낸다. dt: 명령 주기(초). 반환: 성공 여부."""
 
     @abstractmethod
     def stop_stream(self):
@@ -79,7 +67,7 @@ class RobotBackend(JointSource):
 
 
 class HandBackend(ABC):
-    """다지 손 구동 인터페이스. 본체와 별도 버스를 쓰는 손(RH56E2 등)을 위해 백엔드와 분리한다.
+    """다지 손 구동 인터페이스.
 
     손가락 값은 굽힘 0(펼침)-1(굽힘), 순서 [little, ring, middle, index, thumb_bend, thumb_rotate].
     """

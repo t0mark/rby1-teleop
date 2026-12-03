@@ -3,14 +3,15 @@
 - 손마다 전용 스레드가 접속 → 초기화(HAND_ID·오류 확인, 속도·힘 임계값 1회 기록) → 구동 루프를 돈다
 - 구동 루프(config.HAND_RATE_HZ): 목표가 바뀌었거나 재전송 주기가 지나면 ANGLE_SET을 쓰고, ANGLE_ACT를 읽는다
 - 각도 규약: 레지스터 0-1000에서 1000 = 펼침 → ANGLE_SET = round(1000·(1 − 굽힘)), 굽힘 = 1 − ANGLE_ACT/1000
-- 첫 목표가 오기 전(재접속 직후 포함)에는 ANGLE_SET을 쓰지 않는다 — 접속만으로 손이 움직이지 않게
-- 접속이 끊기면 로그를 1회 남기고 그 손만 준비 해제 후 재접속을 반복한다 (팔 제어는 막지 않는다)
-- 통신 외 처리 오류는 재접속하지 않고 주기 제한 로그만 남긴다. ERROR는 비트 의미로, STATUS는 원시값 변화로 경고한다
+- 첫 목표가 오기 전(재접속 직후 포함)에는 ANGLE_SET을 쓰지 않는다
+- 접속이 끊기면 그 손만 준비 해제 후 재접속을 반복한다 (팔 제어는 막지 않는다)
+- 통신 외 처리 오류는 주기 제한 로그만 남긴다. ERROR는 비트 의미로, STATUS는 원시값 변화로 경고한다
+- 응답 정지 감지: 실측 각도·힘이 HAND_FROZEN_S 동안 그대로이고 목표와 HAND_FROZEN_MIN_GAP 이상 차이 나면
+  그 손을 준비 해제하고, 측정값이 다시 변하면 준비 상태로 되돌린다
 
-레지스터 주소 체계(실측): 주소는 매뉴얼의 바이트 주소이고, 다중 읽기/쓰기는 시작 주소부터 바이트를
-2개씩 묶은 워드(리틀 엔디언)로 다룬다. short 6개 그룹은 count=6으로, 바이트 그룹(ERROR·STATUS·TEMP)은
-워드 하나에 손가락 2개(하위 바이트 = 앞 손가락)가 실린다.
-버스 접근은 전부 손별 스레드에서만 한다. 외부는 목표·측정값만 락으로 주고받는다.
+레지스터: 주소는 매뉴얼의 바이트 주소이고, 다중 읽기/쓰기는 바이트 2개를 묶은 워드(리틀 엔디언) 단위다.
+short 6개 그룹은 count=6, 바이트 그룹(ERROR·STATUS·TEMP)은 워드 하나에 손가락 2개(하위 바이트 = 앞 손가락)다.
+버스 접근은 손별 스레드에서만 하고, 외부와는 목표·측정값만 락으로 주고받는다.
 """
 
 import logging
@@ -214,10 +215,7 @@ class InspireHand(HandBackend):
         logger.info(f"손 {side} 준비 완료 (첫 목표 전까지 명령 없음)")
 
     def _loop(self, side: str, client):
-        """목표 기록·측정 읽기를 주기마다 반복한다 (정지 요청 시 반환, 통신 오류 시 예외).
-
-        통신 외 예외(값 변환 등)는 주기 제한 로그만 남기고 다음 주기로 넘어간다 (재접속하지 않는다).
-        """
+        """목표 기록·측정 읽기를 주기마다 반복한다 (정지 요청 시 반환, 통신 오류 시 예외)."""
         # 마지막 기록 목표, 주기 카운터, 통계·오류 로그 시각
         sent_seq = 0
         sent_angles: list[int] | None = None
@@ -227,8 +225,13 @@ class InspireHand(HandBackend):
         stats_cycles = 0
         stats_writes = 0
         logic_error_log_t = 0.0
+        # 응답 정지 감지: 마지막 (각도, 힘) 스냅샷, 그 값이 처음 관측된 시각, 정지 판정 상태
+        last_snapshot = None
+        unchanged_since = time.monotonic()
+        frozen = False
 
         while not self._stop_event.is_set():
+            # 주기 시작 시각
             cycle_start = time.monotonic()
 
             try:
@@ -257,6 +260,14 @@ class InspireHand(HandBackend):
                     if force_act is not None:
                         self._force[side] = force_act
 
+                # 응답 정지 감지 (힘을 읽은 주기에만 각도·힘을 함께 비교)
+                if force_act is not None:
+                    snapshot = (tuple(angle_act), tuple(force_act))
+                    if snapshot != last_snapshot:
+                        last_snapshot = snapshot
+                        unchanged_since = cycle_start
+                    frozen = self._update_frozen(side, frozen, cycle_start - unchanged_since, sent_angles, angle_act)
+
                 # 주기 카운터 증가
                 cycle += 1
                 stats_cycles += 1
@@ -278,6 +289,7 @@ class InspireHand(HandBackend):
                     stats_cycles = 0
                     stats_writes = 0
 
+            # 통신 예외는 재접속하도록 올려 보낸다
             except HAND_COMM_ERRORS:
                 raise
 
@@ -292,6 +304,32 @@ class InspireHand(HandBackend):
 
     # ── 상태 진단 ────────────────────────────────────────────────────────────
 
+    def _update_frozen(self, side: str, frozen: bool, unchanged_s: float,
+                       sent_angles: list[int] | None, angle_act: list[int]) -> bool:
+        """응답 정지 판정을 갱신하고 상태가 바뀌면 준비 상태·로그를 바꾼다. 반환: 새 정지 판정."""
+        # 목표와 실측의 최대 차이 (목표를 보낸 적이 없으면 판정하지 않는다)
+        gap = max(abs(a - b) for a, b in zip(sent_angles, angle_act)) if sent_angles is not None else 0
+        now_frozen = unchanged_s >= config.HAND_FROZEN_S and gap >= config.HAND_FROZEN_MIN_GAP
+        recovered = frozen and unchanged_s < config.HAND_FROZEN_S
+
+        # 정지 진입: 준비 해제 후 오류 로그
+        if now_frozen and not frozen:
+            with self._lock:
+                self._side_ready[side] = False
+            logger.error(
+                f"손 {side} 응답 정지: 실측 각도·힘이 {unchanged_s:.1f}초째 변화 없음, 목표와 차이 {gap} "
+                f"(ANGLE_ACT {angle_act}, 목표 {sent_angles}) — 손 24V 전원 재투입 필요, 준비 해제"
+            )
+            return True
+
+        # 정지 해제: 측정값이 다시 변하면 준비 상태로 복귀
+        if recovered:
+            with self._lock:
+                self._side_ready[side] = True
+            logger.warning(f"손 {side} 측정값 갱신 재개 — 준비 상태로 복귀")
+            return False
+        return frozen or now_frozen
+
     def _warn_errors(self, side: str, errors: list[int]):
         """ERROR 바이트를 손가락별 오류 이름으로 해석해 경고한다 (오류가 없으면 무시). 반환값 없음."""
         # 오류가 있는 손가락의 비트를 이름으로 해석
@@ -302,11 +340,12 @@ class InspireHand(HandBackend):
             names = [name for bit, name in enumerate(ERROR_BIT_NAMES) if error_code & (1 << bit)]
             decoded.append(f"{finger_name}=0x{error_code:02X}({', '.join(names) or '미정의 비트'})")
 
+        # 오류 경고
         if decoded:
             logger.warning(f"손 {side} 구동기 오류: {'; '.join(decoded)}")
 
     def _warn_status_change(self, side: str, status: list[int]):
-        """STATUS 원시값이 직전 값과 달라진 손가락을 경고한다 (코드 의미는 매뉴얼 미기재). 반환값 없음."""
+        """STATUS 원시값이 직전 값과 달라진 손가락을 경고한다. 반환값 없음."""
         # 직전 값 교체 (첫 값이면 비교 없음)
         previous = self._last_status[side]
         self._last_status[side] = status
@@ -326,6 +365,7 @@ class InspireHand(HandBackend):
 
     def _read(self, client, address: int, count: int) -> list[int]:
         """레지스터 count개를 부호 있는 short 목록으로 읽어 반환한다 (오류 응답이면 예외)."""
+        # 레지스터 읽기
         response = client.read_holding_registers(address, count=count, device_id=config.HAND_DEVICE_ID)
         if response.isError():
             raise HandCommError(f"레지스터 {address} 읽기 오류: {response}")
@@ -343,6 +383,7 @@ class InspireHand(HandBackend):
 
     def _read_byte_groups(self, client) -> tuple[list[int], list[int], list[int]]:
         """ERROR·STATUS·TEMP(손가락별 1바이트)를 읽어 (오류, 상태, 온도℃) 목록으로 반환한다."""
+        # 연속 9워드 읽기
         words = self._read(client, REG_ERROR, BYTE_GROUP_WORDS)
 
         # 워드 하나에 손가락 2개: 하위 바이트가 앞 손가락

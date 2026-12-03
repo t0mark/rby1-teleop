@@ -1,15 +1,8 @@
-"""시뮬 로봇 백엔드: RobotBackend 계약을 하드웨어 없이 구현해 제어 경로 전체를 dev 모드에서 돌린다.
+"""시뮬 로봇 백엔드: RobotBackend 계약을 하드웨어 없이 구현해 dev 모드에서 Rby1Backend 대신 쓴다.
 
-Rby1Backend 자리에 그대로 꽂히는 대체 부품이다. 상위 서비스(RobotController·RobotStateBroadcaster·
-PerceptionService)는 어느 쪽인지 모른다 — 이것이 dev/deploy 모드가 같은 코드로 도는 근거다.
-
-명령 추종 모델: 매 send_targets에서 관절 상태를 1차 지연으로 목표에 접근시킨다.
+명령 추종: 매 send_targets에서 관절 상태를 1차 지연으로 목표에 접근시킨다.
     state += (target − state) · (1 − exp(−dt/τ)),  τ = config.SIM_TRACKING_TAU
-지연이 있어야 명령-측정 오차가 실제로 생기고, 추적 오차 해제·속도 클램프 같은 안전 경로가
-실기기 없이도 자극된다.
-
-초기 자세는 전 관절 0 — 부팅 직후의 실로봇처럼 ready와 다른 자세에서 시작해,
-제어 시작 시 "측정값에서 연속 출발 → ready 복귀 보간" 경로가 dev에서 그대로 관찰되게 한다.
+초기 자세는 전 관절 0이다.
 """
 
 import logging
@@ -102,11 +95,7 @@ class SimRobotBackend(RobotBackend):
         return True
 
     def send_targets(self, named: dict[str, float], dt: float) -> bool:
-        """한 주기 목표를 1차 지연으로 반영한다. 반환: 성공 여부 (스트림이 닫혀 있으면 False).
-
-        named: 목표 관절각 {관절명: rad}, dt: 명령 주기(초).
-        누락 관절은 실 SDK의 KeyError → False 규약과 맞춰 실패로 처리한다.
-        """
+        """한 주기 목표 named {관절명: rad}를 1차 지연으로 반영한다. 반환: 성공 여부 (스트림 닫힘·누락 관절이면 False)."""
         # 스트림이 닫혀 있거나 누락 관절이 있으면 실패
         if not self._streaming:
             return False
@@ -132,6 +121,7 @@ class SimRobotBackend(RobotBackend):
 
     def stop_stream(self):
         """명령 스트림을 닫는다 (열려 있지 않으면 무시). 반환값 없음."""
+        # 스트림 상태 해제
         if not self._streaming:
             return
         self._streaming = False
@@ -139,6 +129,7 @@ class SimRobotBackend(RobotBackend):
 
     def _log_stats(self):
         """주기적으로 수신 명령률·최대 추종 오차를 로그로 남긴다. 반환값 없음."""
+        # 로그 주기 확인
         now = time.monotonic()
         if now - self._stats_t < config.POSE_STATS_INTERVAL_S:
             return
@@ -151,5 +142,7 @@ class SimRobotBackend(RobotBackend):
         logger.info(
             f"시뮬 명령 수신 {self._sent / elapsed:.1f} Hz, 최대 추종 오차 {worst_error:.3f} rad"
         )
+
+        # 통계 초기화
         self._sent = 0
         self._stats_t = now

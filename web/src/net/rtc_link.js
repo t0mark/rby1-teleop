@@ -1,6 +1,6 @@
 // 단일 WebRTC 연결: RTCPeerConnection 하나에 DataChannel 2개를 열어 서버와 통신한다.
-//   - "state" (ordered+reliable): 포즈 업링크, robot_config/robot_state/mode_status, set_mode 명령
-//   - "mesh"  (ordered+reliable): 재구성 메시 블록 바이너리(MSH1)
+//   - "state" (ordered+reliable): 포즈 업링크, robot_config/robot_state/mode_status/camera_screen, set_mode 명령
+//   - "image" (unordered, 재전송 없음): 로봇 카메라 JPEG 프레임 (늦은 프레임은 버린다)
 // 시그널링: HTTPS POST 1회(rtc/offer)로 offer/answer를 교환한다. ICE 서버(STUN)는 쓰지 않는다.
 // 서버 쪽 규약: teleop/net/rtc_hub.py.
 
@@ -29,11 +29,11 @@ function _sleep(ms) {
 
 export class RtcLink {
     /**
-     * onStateMessage: state 채널 JSON 메시지 콜백. onMeshPacket: mesh 채널 바이너리(ArrayBuffer) 콜백.
+     * onStateMessage: state 채널 JSON 메시지 콜백. onImageFrame: image 채널 JPEG(ArrayBuffer) 콜백.
      */
-    constructor(onStateMessage, onMeshPacket) {
+    constructor(onStateMessage, onImageFrame) {
         this._onStateMessage = onStateMessage;
-        this._onMeshPacket = onMeshPacket;
+        this._onImageFrame = onImageFrame;
         this._pc = null;
         this._stateChannel = null;
         // state 채널 연결 여부
@@ -85,10 +85,10 @@ export class RtcLink {
         stateChannel.onmessage = (event) => this._handleStateMessage(event);
         this._stateChannel = stateChannel;
 
-        // mesh 채널: 바이너리 패킷 전달
-        const meshChannel = pc.createDataChannel("mesh", { ordered: true });
-        meshChannel.binaryType = "arraybuffer";
-        meshChannel.onmessage = (event) => this._onMeshPacket(event.data);
+        // image 채널: JPEG 프레임 전달 (순서·재전송 없이 최신 프레임 우선)
+        const imageChannel = pc.createDataChannel("image", { ordered: false, maxRetransmits: 0 });
+        imageChannel.binaryType = "arraybuffer";
+        imageChannel.onmessage = (event) => this._onImageFrame(event.data);
 
         // 연결 상태 변화 처리
         pc.onconnectionstatechange = () => this._handleConnectionState(pc);

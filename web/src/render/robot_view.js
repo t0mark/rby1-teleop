@@ -160,6 +160,13 @@ export class RobotView {
     }
 
     /**
+     * 머리 장착 카메라 프레임 노드를 반환한다 (카메라 영상 스크린의 부모). 구축 전이면 null.
+     */
+    cameraAnchorNode() {
+        return this._cameraAnchor;
+    }
+
+    /**
      * 머리 장착 카메라 프레임의 월드 위치를 반환한다 (VR 시점 앵커용). 없으면 null.
      */
     cameraAnchorPosition() {

@@ -1,13 +1,6 @@
-"""WebRTC 허브: 클라이언트별 RTCPeerConnection과 두 DataChannel(state·mesh)을 관리한다.
+"""WebRTC 허브: 클라이언트별 RTCPeerConnection과 DataChannel 2개(state: JSON 상태·포즈·명령, image: 카메라 JPEG)를 관리한다.
 
-시그널링: HTTP POST 1회(web_server.py의 /rtc/offer)로 offer/answer를 교환한다.
-
-채널 2개 (브라우저가 offer에 실어 만들고, 서버는 "datachannel" 이벤트에서 label로 구분한다).
-- "state" (ordered+reliable): 포즈 업링크(브라우저→서버), robot_config/robot_state/mode_status
-  (서버→브라우저), set_mode 명령(브라우저→서버) JSON 텍스트.
-- "mesh" (ordered+reliable): 재구성 메시 블록 바이너리(MSH1, 서버→브라우저).
-
-ICE: STUN 서버 없이 호스트 후보만 쓴다. offer의 mDNS(<uuid>.local) 후보 주소는 HTTP 요청 원격 주소로 치환한다.
+포즈 소유 피어의 샘플을 로봇 좌표계로 바꿔 RobotLink가 등록한 콜백으로 넘긴다.
 """
 
 import asyncio
@@ -29,8 +22,6 @@ logger = logging.getLogger("rtc_hub")
 _RTC_CONFIG = RTCConfiguration(iceServers=[])
 # SDP 후보 줄의 mDNS 감춤 주소 ("a=candidate:... <uuid>.local <port> typ host")
 _MDNS_CANDIDATE = re.compile(r"(a=candidate:\S+ \d+ \S+ \d+ )([0-9a-fA-F-]+\.local)( \d+ typ )")
-# 명령 래치 우선순위: 대기 중인 명령보다 낮은 순위의 새 명령은 대기 명령을 덮지 못한다
-_COMMAND_PRIORITY = {"start": 0, "ready": 0, "home": 1, "stop": 2}
 # 포즈 소유 피어가 아니어도 받아들이는 정지 계열 명령
 _STOP_COMMANDS = ("stop", "home")
 
@@ -42,10 +33,10 @@ class _Peer:
         self._peer_connection = peer_connection
         self._peer_id = peer_id
         self._state_channel = None
-        self._mesh_channel = None
+        self._image_channel = None
         # 채널별 송신 대기 초과 상태 (상태가 바뀔 때만 로그를 남긴다)
         self._state_congested = False
-        self._mesh_congested = False
+        self._image_congested = False
 
     @property
     def peer_connection(self) -> RTCPeerConnection:
@@ -67,13 +58,13 @@ class _Peer:
         self._state_channel = channel
 
     @property
-    def mesh_channel(self):
-        """mesh DataChannel (열리기 전이면 None)."""
-        return self._mesh_channel
+    def image_channel(self):
+        """image DataChannel (열리기 전이면 None)."""
+        return self._image_channel
 
-    @mesh_channel.setter
-    def mesh_channel(self, channel):
-        self._mesh_channel = channel
+    @image_channel.setter
+    def image_channel(self, channel):
+        self._image_channel = channel
 
     @property
     def state_congested(self) -> bool:
@@ -85,51 +76,51 @@ class _Peer:
         self._state_congested = congested
 
     @property
-    def mesh_congested(self) -> bool:
-        """mesh 채널 송신 대기 경고 기준 초과 여부."""
-        return self._mesh_congested
+    def image_congested(self) -> bool:
+        """image 채널 송신 대기 상한 초과 여부."""
+        return self._image_congested
 
-    @mesh_congested.setter
-    def mesh_congested(self, congested: bool):
-        self._mesh_congested = congested
+    @image_congested.setter
+    def image_congested(self, congested: bool):
+        self._image_congested = congested
 
 
 class RtcHub:
     """WebRTC 협상·클라이언트 집합·최신 포즈 상태를 관리한다 (단일 asyncio 루프 전제)."""
 
     def __init__(self):
+        # 접속 피어 목록, 최신 로봇 좌표계 샘플과 수신 시각, 수신 횟수
         self._peers: list[_Peer] = []
         self._latest_robot: dict | None = None
         self._latest_rx_mono: float = 0.0
-        # 수신한 샘플 명령(start/ready/stop/home) 래치: 제어 루프가 take_command()로 한 번만 소비한다
-        self._pending_command: str | None = None
         self._rx_count = 0
+
         # 로그 주기 동안 형식 오류·변환 실패로 버린 샘플 수와 마지막 사유
         self._invalid_sample_count = 0
         self._last_invalid_reason = ""
-        # 포즈 소유 피어: 이 피어의 샘플만 IK 입력·명령으로 받는다
+        # 포즈 소유 피어: 이 피어의 샘플만 리타게팅 입력·명령으로 받는다
         self._pose_owner: _Peer | None = None
         # 샘플을 무시당한 피어 번호 (무시 경고를 피어당 1회만 남긴다)
         self._ignored_pose_peers: set[int] = set()
+        # 다음 피어 번호와 수신률 로그 태스크
         self._next_peer_id = 1
         self._stats_task: asyncio.Task | None = None
         # 실행 중인 set_mode 처리 태스크 (완료까지 참조 보관)
         self._mode_tasks: set[asyncio.Task] = set()
         # 로봇 제어 중(armed) 여부 조회 콜백 (bool 반환, None이면 대기로 간주)
         self._armed_provider = None
-        # 신규 접속마다 1회 전송하는 로봇 메시 구성 (RobotStateBroadcaster가 등록)
+        # 신규 접속마다 1회 전송하는 로봇 메시 구성 (RobotLink가 등록)
         self._robot_config: dict | None = None
-        # 신규 접속마다 1회 전송하는 현재 모드 상태 (모드 매니저가 등록)
+        # 신규 접속마다 1회 전송하는 현재 모드 상태 (RobotLink가 등록)
         self._mode_status: dict | None = None
-        # 클라이언트 set_mode 요청 처리 콜백 (async, 모드 매니저가 등록)
+        # 신규 접속마다 1회 전송하는 카메라 영상 스크린 배치 (RobotLink가 등록)
+        self._camera_screen: dict | None = None
+        # 클라이언트 set_mode 요청 처리 콜백 (async, RobotLink가 등록)
         self._on_set_mode = None
-        # mesh 채널이 새로 열릴 때 호출할 콜백 (channel 인자, 인식 서비스가 등록)
-        self._on_mesh_open = None
-
-    @property
-    def latest_robot(self) -> dict | None:
-        """로봇 좌표계로 변환된 최신 샘플 (IK 입력)."""
-        return self._latest_robot
+        # 포즈 소유 피어 샘플 수신 콜백 (로봇 좌표계 샘플 인자, RobotLink가 등록)
+        self._on_sample = None
+        # 샘플 명령 수신 콜백 (명령 문자열 인자, RobotLink가 등록)
+        self._on_command = None
 
     @property
     def robot_config(self) -> dict | None:
@@ -150,6 +141,15 @@ class RtcHub:
         self._mode_status = mode_status
 
     @property
+    def camera_screen(self) -> dict | None:
+        """신규 접속에 1회 보내는 카메라 영상 스크린 배치 메시지."""
+        return self._camera_screen
+
+    @camera_screen.setter
+    def camera_screen(self, camera_screen: dict | None):
+        self._camera_screen = camera_screen
+
+    @property
     def on_set_mode(self):
         """클라이언트 set_mode 요청 처리 콜백 (async, mode 문자열 인자)."""
         return self._on_set_mode
@@ -160,14 +160,24 @@ class RtcHub:
         logger.info(f"set_mode 처리 콜백 {'등록' if handler is not None else '해제'}")
 
     @property
-    def on_mesh_open(self):
-        """mesh 채널이 새로 열릴 때 호출할 콜백 (channel 인자)."""
-        return self._on_mesh_open
+    def on_sample(self):
+        """포즈 소유 피어 샘플 수신 콜백 (로봇 좌표계 샘플 인자)."""
+        return self._on_sample
 
-    @on_mesh_open.setter
-    def on_mesh_open(self, handler):
-        self._on_mesh_open = handler
-        logger.info(f"mesh 채널 열림 콜백 {'등록' if handler is not None else '해제'}")
+    @on_sample.setter
+    def on_sample(self, handler):
+        self._on_sample = handler
+        logger.info(f"샘플 수신 콜백 {'등록' if handler is not None else '해제'}")
+
+    @property
+    def on_command(self):
+        """샘플 명령 수신 콜백 (명령 문자열 인자)."""
+        return self._on_command
+
+    @on_command.setter
+    def on_command(self, handler):
+        self._on_command = handler
+        logger.info(f"명령 수신 콜백 {'등록' if handler is not None else '해제'}")
 
     @property
     def armed_provider(self):
@@ -189,12 +199,6 @@ class RtcHub:
         except Exception as e:
             logger.error(f"제어 상태 조회 실패, 제어 중으로 간주: {type(e).__name__}: {e}")
             return True
-
-    def take_command(self) -> str | None:
-        """래치된 최신 샘플 명령을 꺼내 반환하고 비운다 (없으면 None)."""
-        command = self._pending_command
-        self._pending_command = None
-        return command
 
     def sample_age_s(self) -> float:
         """최신 샘플 수신 후 경과 시간(초)을 반환한다 (신선도 판단용)."""
@@ -220,10 +224,7 @@ class RtcHub:
         logger.info("수신률 로그 태스크 종료")
 
     async def handle_offer(self, sdp: str, sdp_type: str, remote_ip: str | None = None) -> dict:
-        """offer(SDP)를 받아 RTCPeerConnection을 만들고 answer를 {sdp, type}으로 반환한다.
-
-        remote_ip: 시그널링 요청을 보낸 클라이언트 IP — offer의 mDNS(.local) 후보 주소를 이 IP로 바꾼다.
-        """
+        """offer(SDP)를 받아 RTCPeerConnection을 만들고 answer를 {sdp, type}으로 반환한다 (mDNS 후보 주소는 remote_ip로 치환)."""
         # offer의 mDNS 후보 주소를 요청 주소로 치환
         if remote_ip:
             sdp, replaced = _MDNS_CANDIDATE.subn(rf"\g<1>{remote_ip}\g<3>", sdp)
@@ -260,10 +261,9 @@ class RtcHub:
             self._send_initial_state(channel)
             channel.on("message", functools.partial(self._handle_state_message, peer))
 
-        # mesh 채널: 열림 콜백(스냅샷 전송) 호출
-        elif channel.label == "mesh":
-            peer.mesh_channel = channel
-            self._notify_mesh_open(peer, channel)
+        # image 채널: 카메라 영상 송신 대상으로 보관
+        elif channel.label == "image":
+            peer.image_channel = channel
 
         logger.info(
             f"데이터 채널 열림: {channel.label} (피어 {peer.peer_id}, 클라이언트 {len(self._peers)}명)"
@@ -296,24 +296,14 @@ class RtcHub:
             logger.warning(f"포즈 소유 피어 {peer.peer_id} 연결 종료 — 소유권 해제")
         logger.info(f"클라이언트 연결 종료 (남은 {len(self._peers)}명)")
 
-    def _notify_mesh_open(self, peer: _Peer, channel):
-        """mesh 채널 열림을 등록된 콜백(스냅샷 전송)에 알린다. 반환값 없음."""
-        if self._on_mesh_open is None:
-            return
-
-        try:
-            self._on_mesh_open(channel)
-        except Exception as e:
-            logger.error(f"메시 스냅샷 전송 실패 (피어 {peer.peer_id}): {type(e).__name__}: {e}")
-
     def _send_initial_state(self, channel):
-        """신규 state 채널에 로봇 메시 구성·현재 모드 상태를 1회 보낸다. 반환값 없음."""
+        """신규 state 채널에 로봇 메시 구성·현재 모드 상태·카메라 스크린 배치를 1회 보낸다. 반환값 없음."""
         if channel.readyState != "open":
             logger.warning(f"state 채널 미개방({channel.readyState}) — 초기 상태 전송 생략")
             return
 
         # 보관된 초기 상태 메시지를 순서대로 전송
-        for initial_message in (self._robot_config, self._mode_status):
+        for initial_message in (self._robot_config, self._mode_status, self._camera_screen):
             if initial_message is None:
                 continue
             try:
@@ -341,10 +331,10 @@ class RtcHub:
             return
         command = sample_command(message)
 
-        # 포즈 소유 피어가 아닌 샘플은 정지 계열 명령만 받고 IK 입력·중계에서 제외한다
+        # 포즈 소유 피어가 아닌 샘플은 정지 계열 명령만 받고 리타게팅 입력·중계에서 제외한다
         if not self._accept_pose_sender(peer):
             if command in _STOP_COMMANDS:
-                self._latch_command(command, peer)
+                self._forward_command(command, peer)
             return
 
         # 포즈 샘플을 로봇 좌표계로 변환 (형식 오류 샘플은 버림)
@@ -354,14 +344,15 @@ class RtcHub:
             self._count_invalid_sample(f"피어 {peer.peer_id} 변환 실패: {type(e).__name__}: {e}")
             return
 
-        # 변환 성공 샘플만 IK 입력으로 갱신
+        # 변환 성공 샘플만 최신 샘플로 갱신하고 샘플 수신 콜백에 넘긴다
         self._latest_robot = robot_sample
         self._latest_rx_mono = time.monotonic()
         self._rx_count += 1
+        self._notify_sample(robot_sample)
 
-        # 샘플 명령 래치 후 다른 클라이언트로 원본 중계
+        # 샘플 명령 전달 후 다른 클라이언트로 원본 중계
         if command is not None:
-            self._latch_command(command, peer)
+            self._forward_command(command, peer)
         self._relay_pose(peer, data)
 
     def _count_invalid_sample(self, reason: str):
@@ -369,20 +360,25 @@ class RtcHub:
         self._invalid_sample_count += 1
         self._last_invalid_reason = reason
 
-    def _latch_command(self, command: str, sender: _Peer):
-        """샘플 명령을 우선순위에 따라 래치한다 (정지 계열 대기 명령은 낮은 순위 명령에 덮이지 않음). 반환값 없음."""
-        pending_command = self._pending_command
-
-        # 대기 명령보다 우선순위가 낮은 새 명령은 버린다
-        if pending_command is not None and _COMMAND_PRIORITY[command] < _COMMAND_PRIORITY[pending_command]:
-            logger.warning(f"미처리 명령 {pending_command} 유지 — 피어 {sender.peer_id}의 명령 {command} 무시")
+    def _notify_sample(self, robot_sample: dict):
+        """샘플을 등록된 수신 콜백에 넘긴다 (콜백 예외는 버린 샘플로 기록). 반환값 없음."""
+        if self._on_sample is None:
             return
+        try:
+            self._on_sample(robot_sample)
+        except Exception as e:
+            self._count_invalid_sample(f"샘플 전달 실패: {type(e).__name__}: {e}")
 
-        # 새 명령으로 래치 갱신
-        if pending_command is not None:
-            logger.warning(f"미처리 명령 {pending_command} 를 새 명령 {command} 로 대체")
-        self._pending_command = command
+    def _forward_command(self, command: str, sender: _Peer):
+        """샘플 명령을 등록된 명령 콜백에 넘긴다. 반환값 없음."""
         logger.info(f"샘플 명령 수신: {command} (피어 {sender.peer_id})")
+        if self._on_command is None:
+            logger.warning(f"명령 처리자 미등록 — {command} 무시")
+            return
+        try:
+            self._on_command(command)
+        except Exception as e:
+            logger.error(f"명령 {command} 전달 실패: {type(e).__name__}: {e}")
 
     def _accept_pose_sender(self, peer: _Peer) -> bool:
         """peer의 포즈 샘플을 받아들일지 판단하고 필요하면 소유권을 넘긴다. 반환: 수락 여부."""
@@ -491,31 +487,38 @@ class RtcHub:
 
     async def broadcast_state(self, state: dict):
         """robot_state 등 서버 발신 JSON 메시지를 모든 클라이언트에 방송한다. 반환값 없음."""
-        state_text = json.dumps(state)
+        self.broadcast_state_text(json.dumps(state))
+
+    def broadcast_state_text(self, state_text: str):
+        """이미 JSON 문자열인 서버 발신 메시지를 모든 클라이언트에 방송한다. 반환값 없음."""
         for peer in self._peers:
             self._send_state(peer, state_text)
 
-    def broadcast_mesh(self, payload: bytes):
-        """메시 블록 패킷을 모든 클라이언트에 방송한다 (드롭 없이 항상 보낸다). 반환값 없음."""
+    def broadcast_image(self, jpeg_bytes: bytes):
+        """카메라 JPEG 프레임을 모든 클라이언트에 방송한다 (송신 대기 상한을 넘은 피어는 이번 프레임을 건너뜀). 반환값 없음."""
         for peer in self._peers:
-            mesh_channel = peer.mesh_channel
-            if mesh_channel is None or mesh_channel.readyState != "open":
+            image_channel = peer.image_channel
+            if image_channel is None or image_channel.readyState != "open":
                 continue
 
-            # 송신 대기 바이트가 경고 기준을 넘으면 상태 변화만 로그로 남긴다
-            congested = mesh_channel.bufferedAmount > config.RTC_MESH_BUFFER_WARN_BYTES
-            if congested != peer.mesh_congested:
-                peer.mesh_congested = congested
+            # 송신 대기 바이트가 상한을 넘은 피어는 이번 프레임을 건너뛴다 (상태 변화만 로그)
+            congested = image_channel.bufferedAmount > config.RTC_IMAGE_BUFFER_LIMIT_BYTES
+            if congested != peer.image_congested:
+                peer.image_congested = congested
                 if congested:
-                    logger.warning(f"피어 {peer.peer_id} mesh 채널 송신 대기 {mesh_channel.bufferedAmount} B 초과")
+                    logger.warning(
+                        f"피어 {peer.peer_id} image 채널 송신 대기 {image_channel.bufferedAmount} B 초과 — 프레임 건너뜀"
+                    )
                 else:
-                    logger.info(f"피어 {peer.peer_id} mesh 채널 송신 대기 해소")
+                    logger.info(f"피어 {peer.peer_id} image 채널 송신 대기 해소 — 프레임 송신 재개")
+            if congested:
+                continue
 
-            # 패킷 송신
+            # 프레임 송신
             try:
-                mesh_channel.send(payload)
+                image_channel.send(jpeg_bytes)
             except Exception as e:
-                logger.warning(f"메시 블록 송신 실패: {type(e).__name__}: {e}")
+                logger.warning(f"피어 {peer.peer_id} 영상 프레임 송신 실패: {type(e).__name__}: {e}")
 
     async def close_all(self):
         """전체 연결을 정리한다 (서버 종료 경로). 반환값 없음."""

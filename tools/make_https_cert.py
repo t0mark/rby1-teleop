@@ -2,8 +2,6 @@
 
 사용법 (컨테이너 내부, 최초 1회):
     python tools/make_https_cert.py [--ip 192.168.100.1 ...] [--days 825]
-
-openssl 바이너리 대신 cryptography 패키지를 사용해 컨테이너 추가 의존성 없이 생성한다.
 """
 
 import argparse
@@ -18,7 +16,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-# 스크립트 직접 실행 시 sys.path[0]은 tools/라 teleop 패키지가 안 보인다 → 저장소 루트를 넣는다
+# 저장소 루트를 모듈 탐색 경로에 추가 (teleop 패키지 import용)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from teleop.utils import config
@@ -30,17 +28,18 @@ logger = logging.getLogger("make_https_cert")
 def generate_self_signed_cert(ips: list[str], days: int) -> tuple[bytes, bytes]:
     """자체 서명 인증서·개인키 PEM 바이트를 생성해 (cert, key) 튜플로 반환한다.
 
-    ips: SAN에 넣을 서버 IP 목록 (Quest가 IP로 접속하므로 IP SAN 필수).
+    ips: SAN에 넣을 서버 IP 목록.
     days: 유효 기간(일).
     """
+    # RSA 개인키 생성
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
-    # Quest가 https://{IP}로 접속하므로 IP SAN이 없으면 예외 허용조차 불가한 브라우저가 있음.
-    # localhost·127.0.0.1은 PC 로컬 테스트 편의를 위해 항상 포함
+    # SAN: localhost·127.0.0.1과 지정한 서버 IP
     san_entries = [x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
     for ip in ips:
         san_entries.append(x509.IPAddress(ipaddress.ip_address(ip)))
 
+    # 자체 서명 인증서 생성
     subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "rby1-web-teleop")])
     now = datetime.datetime.now(datetime.timezone.utc)
     cert = (
@@ -55,6 +54,7 @@ def generate_self_signed_cert(ips: list[str], days: int) -> tuple[bytes, bytes]:
         .sign(key, hashes.SHA256())
     )
 
+    # 인증서·개인키 PEM 직렬화
     cert_pem = cert.public_bytes(serialization.Encoding.PEM)
     key_pem = key.private_bytes(
         serialization.Encoding.PEM,
@@ -75,6 +75,7 @@ def write_cert_files(ips: list[str], days: int):
 
 def main():
     """CLI 인자를 파싱해 인증서를 생성한다."""
+    # 명령행 인자
     parser = argparse.ArgumentParser(description="자체 서명 TLS 인증서 생성")
     parser.add_argument(
         "--ip", nargs="+", default=[config.DIRECT_LINK_SERVER_IP],
@@ -83,6 +84,7 @@ def main():
     parser.add_argument("--days", type=int, default=825, help="유효 기간(일, 기본 825)")
     args = parser.parse_args()
 
+    # 로그 설정 후 인증서 생성
     setup_logging()
     write_cert_files(args.ip, args.days)
 

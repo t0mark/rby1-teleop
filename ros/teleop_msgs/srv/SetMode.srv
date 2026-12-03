@@ -1,0 +1,6 @@
+# 요청 실행 모드: dev 또는 deploy
+string mode
+---
+# 요청 수락 여부와 사유 (전환 결과는 /web/state의 mode_status로 방송된다)
+bool success
+string message

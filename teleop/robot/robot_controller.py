@@ -1,47 +1,46 @@
-"""로봇 제어기: 조작 입력을 해석해 IK로 목표를 계산하고 실로봇 명령 스트림으로 내보낸다.
+"""로봇 제어기: 제어 인터페이스 목표(팔 link_arm_6 포즈·머리 관절각·손가락)를 받아 IK·안전 검사 후 실로봇 명령으로 보낸다.
 
-데이터 흐름 (30 Hz, 이 루프가 IK 호출까지 소유한다 — IK는 계산기(ik_solver·arm_retargeter)일 뿐
-스스로 돌지 않는다):
-    포즈 샘플 → ArmRetargeter(클러치 델타) → ArmIkSolver.solve(양팔 관절각)
-        + ready 보간(토르소·머리) → 안전 검사 → RobotBackend.send_targets()
-    손가락 굽힘(Manus 장갑 우선, 없으면 샘플 fingers) → 손 목표(_hand_targets) → HandBackend.set_fingers()
-    손 목표는 제어 중에만 보낸다 — 해제 후에는 손 백엔드가 마지막 목표를 그대로 유지(주기 재전송)한다.
+리타게팅(사람 → 로봇 단위 변환)은 입력 쪽(vr·glove·외부)이 하고, 이 제어기는 로봇 단위 목표만 받는다.
 
-제어 상태는 두 가지뿐이다.
-- 대기(armed=False): 로봇을 움직이지 않는다. 대신 **IK 상태(_last_q·솔버 warm start)를 실로봇
-  측정값에 매 주기 시드**해 둔다. 이 덕분에 제어를 시작하는 순간 명령이 현재 자세에서 연속으로
-  출발한다 (점프 없음).
-- 제어(armed=True): "start" 명령으로 진입. 전원·서보·Control Manager 준비 → 스트림 열기 → ready pose로
-  속도 제한 보간 이동 → 이후 클러치(follow) 추종. 팔은 IK, 토르소는 ready 고정값, 머리는 조작자 시선
-  (샘플 head의 yaw·pitch)을 로봇 카메라 광축이 따라가도록 명령한다 (head가 없거나 ready 복귀 중이면 ready).
-  제어 중 "start" 또는 "ready" 명령이 오면 언제든 ready로 복귀한 뒤 추종을 재개한다.
-  "home" 명령이 오면 ready로 복귀한 뒤 제어를 해제한다 (VR 종료 시 웹이 보낸다 — 이후 업링크가 끊기므로
-  복귀 동안은 업링크 두절 해제를 적용하지 않는다).
+데이터 흐름 (고정 주기 CONTROL_RATE_HZ, 마감 시각 누적):
+    팔 목표(link_arm_6 포즈) → 시간 기준 필터(위치 lerp·회전 slerp, ARM_TARGET_FILTER_TAU_S)
+        → 손 TCP 목표(flange → TCP 고정 변환) → ArmIkSolver.solve(양팔 관절각)
+        + 토르소 ready 고정 + 머리 목표(시간 기준 필터, HEAD_TARGET_FILTER_TAU_S) → 안전 검사
+        → 전송 스레드에 최신 명령 넘김
+    전송 스레드: 최신 명령 하나만 RobotBackend.send_targets() (블로킹 gRPC), 실패하면 다음 주기에 해제
+    필터는 추종 시작·sync_epoch 변경·목표 두절 후 재개 시 현재 IK 자세에서 다시 출발한다.
+    손가락 목표(glove 우선, 없으면 manual) → 손 목표(_hand_targets) → HandBackend.set_fingers() (제어 중에만)
+    매 주기 현재 link_arm_6 포즈(IK 상태)와 제어 상태(mode, sync_epoch)를 발행한다.
 
-명령은 공통 샘플의 command 필드로 온다 (VR: 진입 2초 후 start, 종료 시 home). 허브가 수신 시 래치해 두고
-이 루프가 한 번씩 소비하므로 같은 명령이 두 번 처리되지 않는다.
+제어 상태
+- 대기(armed=False): 로봇을 움직이지 않고 IK 상태(_last_q·솔버 warm start)를 매 주기 실로봇 측정값에 시드한다.
+- 제어(armed=True): "start"로 진입. 전원·서보·Control Manager 준비 → 스트림 열기 → ready pose로 속도 제한 보간
+  → 목표 추종. 팔은 IK, 토르소는 ready, 머리는 머리 목표(없거나 ready 복귀 중이면 ready).
+  제어 중 "start"·"ready"는 ready 복귀 후 추종 재개, "home"은 ready 복귀 후 해제(복귀 중엔 입력 두절 해제 없음).
 
-해제 조건 (어느 것이든 스트림을 닫고 대기로 돌아간다 — 서보는 켜진 채라 로봇은 그 자리에 멈춘다):
-    "stop" 명령 / "home" 복귀 완료 / 업링크 두절(CONTROL_INPUT_TIMEOUT_S) / 전송 실패 /
-    로봇 상태 수신 두절(ROBOT_STATE_STALE_S) / 제어 주기 처리 예외 (로그 후 루프는 계속 돈다)
-명령-측정 추적 오차가 CONTROL_MAX_TRACKING_ERR를 넘으면 해제하지 않고 명령·IK 상태를 측정 자세로
-재동기화한 뒤 추종을 이어 간다.
+mode: idle(대기) / returning(ready 복귀) / following(목표 추종).
+sync_epoch: IK 상태가 목표와 무관하게 바뀔 때(제어 시작·ready 복귀 시작/완료·재동기화) 증가한다.
+명령: OperatorLink가 래치한 명령(start/ready/home/stop)을 이 루프가 한 주기에 하나씩 소비한다.
 
-입력이 stale이면 마지막 자세를 유지하고 클러치를 해제한다 (복귀 시 새 앵커로 재-engagement).
-명령 직전 안전 검사: 이전 명령 대비 관절별 변화량을 속도 상한으로 다시 클램프한다.
+해제 조건 (스트림을 닫고 대기로, 서보는 켜진 채 그 자리에 멈춘다):
+    "stop" / "home" 복귀 완료 / 팔 목표 두절(CONTROL_INPUT_TIMEOUT_S) / 전송 실패 /
+    로봇 상태 수신 두절 / 제어 주기 처리 예외
+명령-측정 추적 오차가 CONTROL_MAX_TRACKING_ERR를 넘으면 명령·IK 상태를 측정 자세로 재동기화하고 추종을 이어 간다.
+팔 목표가 stale인 팔은 마지막 자세를 유지하고, 명령 직전 관절별 변화량을 속도 상한·위치 한계로 클램프한다.
 """
 
 import asyncio
 import contextlib
 import logging
+import threading
 import time
 
 import numpy as np
-from scipy.spatial.transform import Rotation as R
 
 from teleop.robot.robot_interface import HandBackend, RobotBackend
 from teleop.utils import config
-from teleop.utils.inputs import FINGER_COUNT, hand_fingers, head_pose
+from teleop.utils.inputs import FINGER_COUNT
+from teleop.utils.transforms import pose_to_se3, se3_to_pose
 
 logger = logging.getLogger("robot_controller")
 
@@ -56,6 +55,29 @@ _READY_TOL_RAD = 0.01
 _LIMIT_MARGIN_RAD = 0.02
 
 
+def _slerp_quat(q0: np.ndarray, q1: np.ndarray, fraction: float) -> np.ndarray:
+    """쿼터니언(x,y,z,w) q0에서 q1 쪽으로 fraction(0-1)만큼 구면 보간한 단위 쿼터니언을 반환한다."""
+    q0 = q0 / np.linalg.norm(q0)
+    q1 = q1 / np.linalg.norm(q1)
+
+    # 짧은 경로로 보간 (부호가 반대면 뒤집는다)
+    dot = float(np.dot(q0, q1))
+    if dot < 0.0:
+        q1, dot = -q1, -dot
+
+    # 거의 같은 방향이면 선형 보간 후 정규화
+    if dot > 0.9995:
+        result = q0 + fraction * (q1 - q0)
+        return result / np.linalg.norm(result)
+    theta = np.arccos(dot)
+    return (np.sin((1.0 - fraction) * theta) * q0 + np.sin(fraction * theta) * q1) / np.sin(theta)
+
+
+def _filter_alpha(dt: float, tau: float) -> float:
+    """시간 상수 tau(초)의 1차 필터가 dt(초) 동안 목표 쪽으로 이동하는 비율을 반환한다 (tau ≤ 0이면 1 = 필터 없음)."""
+    return 1.0 if tau <= 0.0 else float(1.0 - np.exp(-dt / tau))
+
+
 def _log_task_exception(task: asyncio.Task):
     """루프 태스크가 예외로 끝나면 로그에 남긴다. 반환값 없음."""
     if task.cancelled() or task.exception() is None:
@@ -66,19 +88,14 @@ def _log_task_exception(task: asyncio.Task):
 class RobotController:
     """제어 상태(대기/제어), IK 상태(_last_q), 마지막 명령을 소유한다."""
 
-    def __init__(self, rtc_hub, robot_model, solver, arm_retargeter, robot: RobotBackend,
-                 hand: HandBackend | None = None, glove=None, rate_hz: float = config.CONTROL_RATE_HZ):
-        """solver·arm_retargeter: main이 1회 생성해 넘기는 IK 계산기 (모드 전환 시에도 재구성하지 않는다).
-
-        glove: 조작자 손가락 측정 공급자 — fingers()만 있으면 된다 (ManusGlove). 없으면 샘플 fingers만 쓴다.
-        """
+    def __init__(self, rtc_hub, robot_model, solver, robot: RobotBackend,
+                 hand: HandBackend | None = None, rate_hz: float = config.CONTROL_RATE_HZ):
+        """rtc_hub: 조작자 링크(OperatorLink, 목표 조회·명령 소비·상태 발행), solver: robot_main이 넘기는 IK 계산기."""
         self._hub = rtc_hub
         self._rm = robot_model
         self._solver = solver
-        self._arm_retargeter = arm_retargeter
         self._robot = robot
         self._hand = hand
-        self._glove = glove
         self._period = 1.0 / rate_hz
         self._task: asyncio.Task | None = None
 
@@ -86,7 +103,7 @@ class RobotController:
         self._armed = False
         self._arm_requested = False
         self._arm_future: asyncio.Future | None = None
-        # 손별 손가락 입력 소스(장갑/샘플)와 주기 처리 예외의 마지막 로그 시각
+        # 손별 손가락 입력 출처(glove/manual)와 주기 처리 예외의 마지막 로그 시각
         self._finger_sources: dict[str, str | None] = {side: None for side in ("left", "right")}
         self._error_log_t = 0.0
 
@@ -98,17 +115,19 @@ class RobotController:
         self._returning = False
         # 홈 복귀 후 해제 요청: ready 복귀가 끝나면 제어를 해제한다
         self._home_requested = False
-        # 손가락 목표 굽힘(0=펼침, 1=굽힘): 손 명령과 시각화 폴백에 쓴다
+        # 손가락 목표 굽힘(0=펼침, 1=굽힘): 손 명령·시각화 폴백
         self._hand_targets = {side: [0.0] * FINGER_COUNT for side in ("left", "right")}
         # 마지막으로 보낸 명령 (안전 클램프 기준, 제어 시작 시 측정값으로 초기화)
         self._last_cmd: dict[str, float] | None = None
         self._ready = robot_model.ready_positions()
 
-        # 머리 목표 (기본 ready)와 머리 (0, 0)일 때 카메라 광축의 (yaw, pitch) 기준값
+        # 머리 목표 (기본 ready)
         self._head_target = {joint: self._ready[joint] for joint in _HEAD}
-        self._gaze_zero = self._camera_gaze_at_head_zero()
+        # 손별 flange(link_arm_6) → 손 TCP 고정 변환과 IK 상태 동기화 번호
+        self._flange_to_tcp = robot_model.flange_to_tcp()
+        self._sync_epoch = 0
 
-        # 관절별 명령 속도 상한 (팔: IK와 동일, 토르소·머리: 각 비율)
+        # 관절별 명령 속도 상한 (팔: IK와 동일, 토르소·머리: URDF 대비 각 비율)
         urdf_vel_limits = robot_model.velocity_limits_named()
         self._vel = {
             **{joint: min(urdf_vel_limits[joint] * config.IK_VEL_FRACTION, config.IK_MAX_JOINT_VEL) for joint in _ARMS},
@@ -119,12 +138,32 @@ class RobotController:
         # 관절별 위치 한계 (전송 직전 명령을 이 범위로 자른다)
         self._pos_limits = robot_model.position_limits_named()
 
-        # 통계 카운터
+        # 시간 기준 필터 상태: 손별 필터된 팔 목표 (pos, quat), 필터된 머리 목표, 필터가 맞춰진 sync_epoch
+        self._filtered_arm: dict[str, tuple | None] = {side: None for side in ("left", "right")}
+        self._filtered_head: dict[str, float] | None = None
+        self._filter_epoch = -1
+
+        # 전송 스레드: 최신 명령 슬롯·알림, 전송 실패 표시, 스트림 닫기와 전송이 겹치지 않게 하는 락
+        self._send_thread: threading.Thread | None = None
+        self._send_event = threading.Event()
+        self._send_stop = threading.Event()
+        self._send_lock = threading.Lock()
+        self._pending_cmd: dict[str, float] | None = None
+        self._send_failed = False
+
+        # 통계 카운터: 제어 루프(주기 수·넘침·처리 시간·IK), 전송 스레드(전송 수·건너뜀·전송 시간)
         self._clamped = 0
         self._resyncs = 0
-        self._sent = 0
+        self._cycles = 0
+        self._overruns = 0
+        self._cycle_ms_acc = 0.0
+        self._cycle_ms_max = 0.0
         self._solve_ms_acc = 0.0
         self._solve_count = 0
+        self._sent = 0
+        self._skipped = 0
+        self._send_ms_acc = 0.0
+        self._send_ms_max = 0.0
         self._stats_t = 0.0
 
     @property
@@ -137,15 +176,18 @@ class RobotController:
         return {side: list(values) for side, values in self._hand_targets.items()}
 
     def start(self):
-        """제어 루프를 시작한다. 반환값 없음."""
+        """전송 스레드와 제어 루프를 시작한다. 반환값 없음."""
         self._stats_t = time.monotonic()
+        self._send_stop.clear()
+        self._send_thread = threading.Thread(target=self._send_loop, name="robot-command-send", daemon=True)
+        self._send_thread.start()
         self._task = asyncio.create_task(self._loop())
         self._task.add_done_callback(_log_task_exception)
         logger.info(
             f"로봇 제어기 시작: {1.0 / self._period:.0f} Hz "
             f"(start=제어 시작·ready 복귀(제어 중에도), ready=ready 복귀, home=ready 복귀 후 해제, stop=해제, "
-            f"클러치: follow, 손 백엔드 {'있음' if self._hand is not None else '없음'}, "
-            f"장갑 {'있음' if self._glove is not None else '없음'})"
+            f"팔 목표 link_arm_6 포즈, 필터 τ 팔 {config.ARM_TARGET_FILTER_TAU_S * 1000:.0f} ms·머리 "
+            f"{config.HEAD_TARGET_FILTER_TAU_S * 1000:.0f} ms, 손 백엔드 {'있음' if self._hand is not None else '없음'})"
         )
 
     async def stop(self):
@@ -163,17 +205,24 @@ class RobotController:
                 await self._arm_future
             self._arm_future = None
 
-        # 제어 해제
+        # 제어 해제 후 전송 스레드 정지
         await self._disarm_in_executor("서비스 종료")
+        self._send_stop.set()
+        self._send_event.set()
+        if self._send_thread is not None:
+            await asyncio.get_running_loop().run_in_executor(None, self._send_thread.join, 2.0)
+            self._send_thread = None
         logger.info("로봇 제어기 정지")
 
     # ── 루프 ────────────────────────────────────────────────────────────────
 
     async def _loop(self):
-        """고정 주기로 한 주기 처리를 반복한다 (주기 처리 예외는 제어 해제 후 루프를 이어 간다)."""
+        """마감 시각을 누적하는 고정 주기로 한 주기 처리를 반복한다 (예외는 제어 해제 후 계속)."""
         loop = asyncio.get_running_loop()
         last_t = time.monotonic()
+        next_t = last_t
         while True:
+            # 주기 경과 시간 (최대 0.2초)
             cycle_start = time.monotonic()
             dt = min(cycle_start - last_t, 0.2)
             last_t = cycle_start
@@ -184,16 +233,25 @@ class RobotController:
             except Exception as e:
                 await self._handle_cycle_error(e)
 
-            await asyncio.sleep(max(0.0, self._period - (time.monotonic() - cycle_start)))
+            # 처리 시간 집계와 다음 마감 계산 (넘쳤으면 횟수 기록, 한 주기 이상 밀렸으면 마감 재설정)
+            cycle_end = time.monotonic()
+            cycle_ms = (cycle_end - cycle_start) * 1000
+            self._cycles += 1
+            self._cycle_ms_acc += cycle_ms
+            self._cycle_ms_max = max(self._cycle_ms_max, cycle_ms)
+            next_t += self._period
+            if cycle_end > next_t:
+                self._overruns += 1
+                if cycle_end - next_t > self._period:
+                    next_t = cycle_end
+            await asyncio.sleep(max(0.0, next_t - time.monotonic()))
 
     async def _run_cycle(self, loop, dt: float):
         """입력 처리 → (대기: IK 시드·제어 시작 / 제어: IK 계산·명령 전송)을 한 주기 수행한다. 반환값 없음."""
-        # 측정값·입력 샘플·명령·손가락 입력 반영
+        # 측정값·명령·손가락 목표 반영
         measured = self._robot.joint_positions()
-        sample = self._hub.latest_robot
-        fresh = sample is not None and self._hub.sample_age_s() < config.POSE_STALE_S
         await self._handle_command(self._hub.take_command(), measured)
-        self._update_hand_input(sample if fresh else None)
+        self._update_hand_input()
 
         if measured is None:
             # 측정값 두절: 제어 중이면 해제한다
@@ -207,9 +265,10 @@ class RobotController:
                 await self._start_control(loop, measured)
         else:
             # 제어: IK 진행·명령 전송
-            await self._control_step(loop, measured, sample if fresh else None, dt)
+            await self._control_step(loop, measured, dt)
 
-        self._log_stats(sample)
+        self._publish_state()
+        self._log_stats()
 
     async def _start_control(self, loop, measured: dict[str, float]):
         """제어 준비를 executor에서 실행하고, 성공하면 IK 상태를 첫 명령 자세에 맞춘 뒤 ready 복귀를 시작한다. 반환값 없음."""
@@ -223,6 +282,7 @@ class RobotController:
         # IK 상태를 첫 명령(스트림을 연 직후 측정 자세)에 맞추고 ready 복귀 시작
         self._sync_ik_to_measured(self._last_cmd)
         self._returning = True
+        self._sync_epoch += 1
         logger.info("ready pose 복귀 시작")
 
     async def _handle_cycle_error(self, error: Exception):
@@ -238,12 +298,7 @@ class RobotController:
             await self._disarm_in_executor(f"제어 주기 예외 {type(error).__name__}")
 
     async def _handle_command(self, command: str | None, measured: dict[str, float] | None):
-        """명령(start/ready/home/stop)을 제어 상태에 반영한다. 반환값 없음 (None이면 무시).
-
-        start: 대기면 제어 시작 요청(측정값이 없으면 무시), 제어 중이면 ready 복귀 /
-        ready: ready 복귀 / home: ready 복귀 후 해제 (대기 중이면 시작 요청 취소) /
-        stop: 대기 중 시작 요청 취소 + 해제.
-        """
+        """명령(start/ready/home/stop)을 제어 상태에 반영한다. 반환값 없음 (None이면 무시)."""
         if command is None:
             return
         logger.info(f"명령 수신: {command} ({'제어 중' if self._armed else '대기'})")
@@ -265,7 +320,7 @@ class RobotController:
                 logger.info(f"{command} 명령: 진행 중이던 home(복귀 후 해제) 취소")
             self._home_requested = False
             self._returning = True
-            self._arm_retargeter.disengage_all()
+            self._sync_epoch += 1
             logger.info(f"{command} 명령: ready pose 복귀 시작")
             return
 
@@ -278,7 +333,7 @@ class RobotController:
                 return
             self._home_requested = True
             self._returning = True
-            self._arm_retargeter.disengage_all()
+            self._sync_epoch += 1
             logger.info("home 명령: ready pose 복귀 후 제어 해제")
             return
 
@@ -290,24 +345,10 @@ class RobotController:
             if self._armed:
                 await self._disarm_in_executor("stop 명령")
 
-    def _update_hand_input(self, sample: dict | None):
-        """손가락 굽힘으로 손 목표를 갱신한다. 반환값 없음.
-
-        손별로 Manus 장갑 측정값을 우선하고, 없으면 샘플 fingers(신선할 때만, sample=None이면 생략)를 쓴다.
-        둘 다 없는 손은 이전 값을 유지한다.
-        """
-        glove_fingers = self._glove.fingers() if self._glove is not None else {}
-        for side in ("left", "right"):
-            # 장갑 값을 우선하고, 없으면 신선한 샘플 fingers를 쓴다
-            fingers = glove_fingers.get(side)
-            source = "장갑"
-            if fingers is None and sample is not None:
-                fingers = hand_fingers(sample, side)
-                source = "샘플"
-            if fingers is None:
-                continue
-
-            # 손별 입력 소스가 바뀌면 기록
+    def _update_hand_input(self):
+        """손별 신선한 손가락 목표(glove → manual 우선)로 손 목표를 갱신한다 (없는 손은 유지). 반환값 없음."""
+        for side, (fingers, source) in self._hub.hand_targets().items():
+            # 손별 입력 출처가 바뀌면 기록
             if source != self._finger_sources[side]:
                 logger.info(f"손 {side} 손가락 입력 소스: {self._finger_sources[side] or '없음'} → {source}")
                 self._finger_sources[side] = source
@@ -321,11 +362,7 @@ class RobotController:
             self._returning = False
 
     def _sync_ik_to_measured(self, measured: dict[str, float]) -> bool:
-        """IK 상태(_last_q·솔버 warm start)를 측정 관절값으로 맞추고 클러치를 푼다.
-
-        반환: 동기화 여부 (양팔 관절이 모두 있어야 하며 없으면 무시하고 False).
-        클러치를 풀어 두므로 다음 추종 주기에 측정 자세 기준으로 새 앵커를 잡는다.
-        """
+        """IK 상태(_last_q·솔버 warm start)를 측정 관절값으로 맞춘다. 반환: 동기화 여부 (팔 관절 누락 시 False)."""
         # 측정 팔 관절값을 축소 모델 q에 채운다
         synced_q = self._last_q.copy()
         for name, q_index in self._rm.arm_q_indices().items():
@@ -333,46 +370,82 @@ class RobotController:
                 return False
             synced_q[q_index] = measured[name]
 
-        # IK 상태·솔버 warm start 갱신과 클러치 해제
+        # IK 상태·솔버 warm start 갱신
         self._last_q = synced_q
         self._solver.sync(synced_q)
-        self._arm_retargeter.disengage_all()
         return True
 
     def _resync_to_measured(self, measured: dict[str, float]):
-        """제어 중 명령·IK 상태를 측정 자세로 재동기화한다 (추적 오차 초과 시). 반환값 없음.
-
-        제어는 해제하지 않으며, ready 복귀 중이면 측정 자세에서 복귀를 이어 간다.
-        """
+        """제어 중 명령·IK 상태를 측정 자세로 재동기화한다 (추적 오차 초과 시, 제어 유지). 반환값 없음."""
         self._last_cmd = {joint: measured[joint] for joint in _TORSO_HEAD + _ARMS}
         self._sync_ik_to_measured(measured)
+        self._sync_epoch += 1
         self._resyncs += 1
 
-    async def _update_arm_targets(self, loop, sample: dict | None, dt: float):
-        """팔 IK 상태를 한 주기 진행시킨다 (ready 보간 / 클러치 추종 solve / 유지). 반환값 없음."""
+    async def _update_arm_targets(self, loop, dt: float):
+        """팔 IK 상태를 한 주기 진행시킨다 (ready 보간 / 목표 추종 solve / 유지). 반환값 없음."""
         if self._returning:
             # ready 복귀: 추종을 멈추고 관절 속도 제한으로 ready pose까지 보간
-            self._arm_retargeter.disengage_all()
             self._step_toward_ready(dt)
-        elif sample is not None:
-            # 클러치 델타 매핑: 로봇의 현재 자세(FK)를 앵커 기준으로 목표 계산
-            targets = self._arm_retargeter.map(sample, self._rm.fk_frames(self._last_q))
+            return
 
-            # IK solve(블로킹)를 executor에서 실행하고 소요 시간 집계
-            solve_start = time.monotonic()
-            self._last_q = await loop.run_in_executor(None, self._solver.solve, targets, dt)
-            self._solve_ms_acc += (time.monotonic() - solve_start) * 1000
-            self._solve_count += 1
-        else:
-            # 입력 stale: 마지막 자세 유지 + 클러치 해제 (복귀 시 새 앵커로 재-engagement)
-            self._arm_retargeter.disengage_all()
+        # 팔 목표(link_arm_6 포즈) → 시간 기준 필터 → 손 TCP 목표 (stale인 팔은 None = 유지)
+        self._reset_filters_if_resynced()
+        targets = {side: self._tcp_target(side, dt) for side in ("left", "right")}
+        if all(target is None for target in targets.values()):
+            return
+
+        # IK solve 실행과 소요 시간 집계
+        solve_start = time.monotonic()
+        self._last_q = self._solver.solve(targets, dt)
+        self._solve_ms_acc += (time.monotonic() - solve_start) * 1000
+        self._solve_count += 1
+
+    def _reset_filters_if_resynced(self):
+        """sync_epoch가 바뀌었으면(추종 시작·재동기화) 필터를 비워 현재 IK 자세에서 다시 출발하게 한다. 반환값 없음."""
+        if self._filter_epoch == self._sync_epoch:
+            return
+        self._filtered_arm = {side: None for side in ("left", "right")}
+        self._filtered_head = None
+        self._filter_epoch = self._sync_epoch
+
+    def _tcp_target(self, side: str, dt: float) -> dict | None:
+        """손별 팔 목표(link_arm_6 포즈)를 필터에 통과시켜 IK 손 TCP 목표 {wrist_pos, wrist_quat}로 반환한다 (목표 없으면 None)."""
+        # 목표가 없으면 필터를 비우고 유지
+        target = self._hub.arm_target(side)
+        if target is None:
+            self._filtered_arm[side] = None
+            return None
+
+        # 필터 시작점: 비어 있으면 현재 IK 자세의 link_arm_6 포즈
+        if self._filtered_arm[side] is None:
+            flange_pos, flange_quat = self._rm.fk_frames(self._last_q)[side]["flange"]
+            self._filtered_arm[side] = (np.asarray(flange_pos, dtype=float), np.asarray(flange_quat, dtype=float))
+
+        # 최신 목표 쪽으로 α만큼 이동 (위치 lerp, 회전 slerp)
+        alpha = _filter_alpha(dt, config.ARM_TARGET_FILTER_TAU_S)
+        filtered_pos, filtered_quat = self._filtered_arm[side]
+        filtered_pos = filtered_pos + alpha * (np.asarray(target[0], dtype=float) - filtered_pos)
+        filtered_quat = _slerp_quat(filtered_quat, np.asarray(target[1], dtype=float), alpha)
+        self._filtered_arm[side] = (filtered_pos, filtered_quat)
+
+        # link_arm_6 → 손 TCP
+        tcp_pos, tcp_quat = se3_to_pose(pose_to_se3(filtered_pos, filtered_quat) @ self._flange_to_tcp[side])
+        return {"wrist_pos": tcp_pos, "wrist_quat": tcp_quat}
+
+    def _filter_head_target(self, head_target: dict[str, float], dt: float) -> dict[str, float]:
+        """머리 목표를 시간 기준 필터에 통과시켜 반환한다 (필터가 비어 있으면 현재 머리 목표에서 출발)."""
+        # 필터 시작점과 목표 쪽 α 이동
+        if self._filtered_head is None:
+            self._filtered_head = dict(self._head_target)
+        alpha = _filter_alpha(dt, config.HEAD_TARGET_FILTER_TAU_S)
+        self._filtered_head = {
+            joint: self._filtered_head[joint] + alpha * (head_target[joint] - self._filtered_head[joint]) for joint in _HEAD
+        }
+        return dict(self._filtered_head)
 
     def _step_toward_ready(self, dt: float):
-        """관절 속도 제한 안에서 ready pose 쪽으로 한 스텝 이동한다. 반환값 없음.
-
-        IK 상태와 마지막 전송 명령(토르소·머리·팔)이 모두 ready에 도달하면 복귀 모드를 끝내고
-        솔버 warm start를 동기화한다.
-        """
+        """관절 속도 제한 안에서 ready pose 쪽으로 한 스텝 이동하고, 명령까지 도달하면 복귀를 끝낸다. 반환값 없음."""
         # 스텝 시간: 경과 시간을 IK 주기 × IK_MAX_DT_FACTOR 이하로 자른다
         ik_period = 1.0 / config.IK_RATE_HZ
         step_dt = min(dt, config.IK_MAX_DT_FACTOR * ik_period)
@@ -398,7 +471,8 @@ class RobotController:
             return
         self._returning = False
         self._solver.sync(self._last_q)
-        logger.info("ready pose 복귀 완료")
+        self._sync_epoch += 1
+        logger.info("ready pose 복귀 완료 — 목표 추종 시작")
 
     # ── 제어 시작·해제 ───────────────────────────────────────────────────────
 
@@ -419,7 +493,9 @@ class RobotController:
             measured = latest
         self._last_cmd = {joint: measured[joint] for joint in _TORSO_HEAD + _ARMS}
 
-        # 제어 상태 진입
+        # 제어 상태 진입 (이전 제어의 전송 실패 표시 초기화)
+        with self._send_lock:
+            self._send_failed = False
         self._clamped = 0
         self._home_requested = False
         self._armed = True
@@ -432,7 +508,12 @@ class RobotController:
             return
         self._armed = False
         self._home_requested = False
-        self._robot.stop_stream()
+
+        # 대기 명령을 비우고, 진행 중인 전송이 끝난 뒤 스트림을 닫는다
+        with self._send_lock:
+            self._pending_cmd = None
+            self._robot.stop_stream()
+            self._send_failed = False
         logger.warning(f"제어 해제 ({reason}) — 로봇은 현재 자세 유지")
 
     async def _disarm_in_executor(self, reason: str):
@@ -441,11 +522,16 @@ class RobotController:
 
     # ── 제어 한 주기 ─────────────────────────────────────────────────────────
 
-    async def _control_step(self, loop, measured: dict, sample: dict | None, dt: float):
+    async def _control_step(self, loop, measured: dict, dt: float):
         """IK 진행 → 목표 조립 → 안전 검사 → 전송 → 손. 해제 조건을 만나면 해제한다. 반환값 없음."""
-        # 업링크 두절 해제 (home 복귀 중은 제외)
-        if not self._home_requested and self._hub.sample_age_s() > config.CONTROL_INPUT_TIMEOUT_S:
-            await self._disarm_in_executor(f"업링크 두절 {config.CONTROL_INPUT_TIMEOUT_S:.0f}초")
+        # 전송 스레드 전송 실패 해제
+        if self._send_failed:
+            await self._disarm_in_executor("전송 실패")
+            return
+
+        # 입력 두절 해제 (home 복귀 중은 제외)
+        if not self._home_requested and self._hub.input_age_s() > config.CONTROL_INPUT_TIMEOUT_S:
+            await self._disarm_in_executor(f"팔 목표 두절 {config.CONTROL_INPUT_TIMEOUT_S:.0f}초")
             return
 
         # 추적 오차: 명령-측정 차이가 한계를 넘으면 명령을 측정 자세로 재동기화하고 추종을 이어 간다
@@ -457,15 +543,16 @@ class RobotController:
             )
             self._resync_to_measured(measured)
 
-        await self._update_arm_targets(loop, sample, dt)
+        await self._update_arm_targets(loop, dt)
 
-        # 머리: ready 복귀 중이면 ready, 입력이 신선하면 조작자 시선 추종, 아니면 마지막 목표 유지
+        # 머리: ready 복귀 중이면 ready, 머리 목표가 신선하면 필터를 거친 값, 아니면 마지막 목표 유지
+        head_target = self._hub.head_target()
         if self._returning:
             self._head_target = {joint: self._ready[joint] for joint in _HEAD}
-        elif sample is not None:
-            self._update_head_target(sample)
+        elif head_target is not None:
+            self._head_target = self._filter_head_target(head_target, dt)
 
-        # home 복귀 완료: 마지막 명령이 이미 ready에 도달했으므로 더 보내지 않고 해제
+        # home 복귀 완료: 더 보내지 않고 해제
         if self._home_requested and not self._returning:
             await self._disarm_in_executor("home 복귀 완료")
             return
@@ -474,13 +561,16 @@ class RobotController:
         target = self._compose_target()
         cmd = self._clamp_step(target, dt)
 
-        # 명령 전송(블로킹 gRPC)을 executor에서 실행
-        sent_ok = await loop.run_in_executor(None, self._robot.send_targets, cmd, self._period)
-        if not sent_ok:
-            await self._disarm_in_executor("전송 실패")
-            return
+        # 명령을 전송 스레드에 넘긴다 (이전 명령이 아직 안 나갔으면 덮어쓰고 건너뜀으로 센다)
+        with self._send_lock:
+            if self._pending_cmd is not None:
+                self._skipped += 1
+            self._pending_cmd = cmd
+        self._send_event.set()
         self._last_cmd = cmd
-        self._sent += 1
+
+        # 보낸 관절 명령 발행 (외부·학습 기록용)
+        self._hub.publish_joint_commands(cmd)
 
         # 손가락 목표 전달
         if self._hand is not None:
@@ -505,54 +595,16 @@ class RobotController:
             target[joint] = self._head_target[joint]
         return target
 
-    # ── 머리 시선 추종 ───────────────────────────────────────────────────────
-
-    def _camera_gaze_at_head_zero(self) -> tuple[float, float]:
-        """ready 토르소·머리 (0, 0)에서 카메라 광축의 (yaw, 아래 방향 pitch)(rad)를 base 프레임 기준으로 반환한다."""
-        # ready 자세에서 머리만 (0, 0)으로 둔 카메라 자세
-        named = dict(self._ready)
-        for joint in _HEAD:
-            named[joint] = 0.0
-        _, cam_rot = self._rm.camera_pose(named)
-
-        # 광축(z)의 yaw·pitch
-        optical_axis = cam_rot[:, 2]
-        yaw = float(np.arctan2(optical_axis[1], optical_axis[0]))
-        pitch = float(-np.arctan2(optical_axis[2], np.hypot(optical_axis[0], optical_axis[1])))
-        logger.info(f"머리 (0, 0) 카메라 광축: yaw {np.degrees(yaw):+.1f}°, pitch(아래+) {np.degrees(pitch):+.1f}°")
-        return yaw, pitch
-
-    def _update_head_target(self, sample: dict):
-        """샘플 head(조작자 시점) 전방 방향의 yaw·pitch로 머리 목표를 갱신한다. 반환값 없음 (head가 없으면 유지).
-
-        조작자 전방(로봇 좌표에서 시점 로컬 x축)을 카메라 광축이 보도록 기준값 차이만큼 명령한다.
-        관절 한계는 전송 직전 _clamp_step이 자른다.
-        """
-        pose = head_pose(sample)
-        if pose is None:
-            return
-
-        # 조작자 전방 방향의 yaw·pitch
-        forward = R.from_quat(pose[1]).as_matrix()[:, 0]
-        yaw = float(np.arctan2(forward[1], forward[0]))
-        pitch = float(-np.arctan2(forward[2], np.hypot(forward[0], forward[1])))
-
-        # 기준값 차이만큼 머리 목표 설정
-        self._head_target = {
-            "head_0": yaw - self._gaze_zero[0],
-            "head_1": pitch - self._gaze_zero[1],
-        }
-
     def _clamp_step(self, target: dict[str, float], dt: float) -> dict[str, float]:
-        """이전 명령 대비 변화량을 관절별 속도 상한 × dt로 제한한 명령을 반환한다.
+        """이전 명령 대비 변화량을 관절별 속도 상한 × min(dt, 주기)로, 값을 위치 한계로 제한한 명령을 반환한다."""
+        # 경과 시간은 한 주기로 자른다
+        step_dt = min(dt, self._period)
 
-        토르소·머리의 ready 보간도 이 클램프가 만든다.
-        """
         cmd = {}
         arm_clamped = False
         for joint, value in target.items():
-            # 관절별 속도 상한 × dt로 변화량 제한
-            max_step = self._vel[joint] * dt
+            # 관절별 속도 상한 × 한 주기 이하 경과 시간으로 변화량 제한
+            max_step = self._vel[joint] * step_dt
             delta = value - self._last_cmd[joint]
             if abs(delta) > max_step:
                 delta = np.sign(delta) * max_step
@@ -563,49 +615,97 @@ class RobotController:
             lower, upper = self._pos_limits[joint]
             cmd[joint] = float(np.clip(self._last_cmd[joint] + delta, lower, upper))
 
+        # 팔 클램프 횟수 집계
         if arm_clamped:
             self._clamped += 1
         return cmd
 
-    # ── 통계·진단 ────────────────────────────────────────────────────────────
+    # ── 전송 스레드 ──────────────────────────────────────────────────────────
 
-    def _log_stats(self, sample: dict | None):
-        """주기적으로 제어 상태·전송률·IK 시간·클램프 횟수를 로그로 남긴다. 반환값 없음."""
+    def _send_loop(self):
+        """전송 스레드 본체: 새 명령이 오면 최신 것 하나를 로봇에 보낸다 (실패하면 표시해 제어 루프가 해제한다)."""
+        while not self._send_stop.is_set():
+            self._send_event.wait(timeout=0.5)
+            self._send_event.clear()
+
+            # 최신 명령을 꺼내 전송 (스트림 닫기와 겹치지 않게 락 안에서)
+            with self._send_lock:
+                cmd = self._pending_cmd
+                self._pending_cmd = None
+                if cmd is None or not self._armed:
+                    continue
+                send_start = time.monotonic()
+                sent_ok = self._robot.send_targets(cmd, self._period)
+                send_ms = (time.monotonic() - send_start) * 1000
+
+                # 실패 표시 (해제 시 초기화와 겹치지 않게 락 안에서)
+                if not sent_ok:
+                    self._send_failed = True
+                    continue
+
+            # 전송 시간 집계
+            self._sent += 1
+            self._send_ms_acc += send_ms
+            self._send_ms_max = max(self._send_ms_max, send_ms)
+
+    # ── 상태 발행·통계·진단 ──────────────────────────────────────────────────
+
+    def _publish_state(self):
+        """현재 link_arm_6 포즈(IK 상태)와 제어 상태(mode, sync_epoch)를 발행한다. 반환값 없음."""
+        frames = self._rm.fk_frames(self._last_q)
+        self._hub.publish_arm_state({side: frames[side]["flange"] for side in ("left", "right")})
+        mode = "idle" if not self._armed else ("returning" if self._returning else "following")
+        self._hub.publish_control_state(mode, self._sync_epoch)
+
+    def _log_stats(self):
+        """주기적으로 제어 루프(주기·넘침·처리 시간·IK)·전송(전송률·전송 시간·건너뜀)·클램프 통계를 로그로 남긴다. 반환값 없음."""
         now = time.monotonic()
         if now - self._stats_t < config.POSE_STATS_INTERVAL_S:
             return
         elapsed = now - self._stats_t
 
-        # 제어 중이면 전송률·클램프·재동기화·IK 시간·머리 목표, 대기면 대기 상태
+        # 제어 루프 주기 통계 (제어 중·대기 공통)
+        cycle_info = (
+            f"루프 {self._cycles / elapsed:.1f} Hz (목표 {1.0 / self._period:.0f}), 넘침 {self._overruns}회, "
+            f"처리 평균 {self._cycle_ms_acc / max(self._cycles, 1):.1f}·최대 {self._cycle_ms_max:.1f} ms"
+        )
+
+        # 제어 중이면 IK·전송·클램프·재동기화·머리 목표, 대기면 대기 상태
         if self._armed:
             solve_info = (
-                f", IK 평균 {self._solve_ms_acc / self._solve_count:.1f} ms/solve ({self._solve_count}회)"
+                f", IK 평균 {self._solve_ms_acc / self._solve_count:.1f} ms ({self._solve_count}회)"
                 if self._solve_count > 0 else ""
             )
+            send_info = (
+                f"전송 {self._sent / elapsed:.1f} Hz (평균 {self._send_ms_acc / max(self._sent, 1):.1f}·"
+                f"최대 {self._send_ms_max:.1f} ms, 건너뜀 {self._skipped}회)"
+            )
             logger.info(
-                f"제어 중: 전송 {self._sent / elapsed:.1f} Hz, 팔 속도 클램프 {self._clamped}회, "
-                f"추적 오차 재동기화 {self._resyncs}회{solve_info}, "
-                f"머리 목표 yaw {np.degrees(self._head_target['head_0']):+.1f}° "
+                f"제어 중: {cycle_info}{solve_info} | {send_info} | 팔 속도 클램프 {self._clamped}회, "
+                f"추적 오차 재동기화 {self._resyncs}회, 머리 목표 yaw {np.degrees(self._head_target['head_0']):+.1f}° "
                 f"pitch {np.degrees(self._head_target['head_1']):+.1f}°"
             )
-            self._log_diagnostics(sample)
+            self._log_diagnostics()
         else:
-            logger.info("제어 대기 (IK를 실로봇 측정값에 시드 중, start 명령(VR 진입 2초 후 자동)으로 시작)")
+            logger.info(f"제어 대기 ({cycle_info}, IK를 실로봇 측정값에 시드 중, start 명령으로 시작)")
 
         # 통계 카운터 초기화
+        self._cycles = 0
+        self._overruns = 0
+        self._cycle_ms_acc = 0.0
+        self._cycle_ms_max = 0.0
         self._sent = 0
+        self._skipped = 0
+        self._send_ms_acc = 0.0
+        self._send_ms_max = 0.0
         self._clamped = 0
         self._resyncs = 0
         self._solve_ms_acc = 0.0
         self._solve_count = 0
         self._stats_t = now
 
-    def _log_diagnostics(self, sample: dict | None):
-        """관절 고착·조인트 의미 검증용 진단을 로그로 남긴다. 반환값 없음.
-
-        - 한계에 박힌 관절: 해당 관절이 안 움직이는 것처럼 보이는 원인
-        - 사람 조인트 좌우 간격: shoulder(쇄골)·arm-upper(어깨 볼) 간격
-        """
+    def _log_diagnostics(self):
+        """IK 상태에서 관절 한계에 붙은 관절을 로그로 남긴다. 반환값 없음."""
         # IK 상태에서 관절 한계에 붙은 관절
         lower_bounds, upper_bounds = self._rm.joint_bounds()
         reduced_model = self._rm.model
@@ -617,15 +717,3 @@ class RobotController:
                 pinned.append(reduced_model.names[joint_id])
         if pinned:
             logger.info(f"관절 한계 도달: {pinned}")
-
-        # 사람 조인트 좌우 간격
-        body_joints = ((sample or {}).get("body") or {}).get("joints", {})
-        spacing = []
-        for label, keys in (("shoulder", ("left-shoulder", "right-shoulder")),
-                            ("arm-upper", ("left-arm-upper", "right-arm-upper"))):
-            left_joint, right_joint = body_joints.get(keys[0]), body_joints.get(keys[1])
-            if left_joint is not None and right_joint is not None:
-                distance = float(np.linalg.norm(np.asarray(left_joint["pos"]) - np.asarray(right_joint["pos"])))
-                spacing.append(f"{label} {distance:.2f}m")
-        if spacing:
-            logger.info(f"사람 조인트 좌우 간격: {', '.join(spacing)}")

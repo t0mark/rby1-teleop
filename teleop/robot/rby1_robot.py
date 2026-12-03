@@ -1,19 +1,13 @@
 """RBY1 백엔드: rby1-sdk gRPC로 상태를 구독하고 관절 목표를 스트리밍한다.
 
-연결(connect)은 읽기 전용이다 — 전원이 꺼져 있을 때만 켜고(인코더 값을 읽으려면 필요) 서보·제어
-관리자는 건드리지 않는다. 로봇을 움직이는 준비(서보 투입, Control Manager 활성화)는 조작자가 제어
-시작을 명시했을 때 prepare_control()에서만 한다.
+연결(connect)은 읽기 전용이다: 전원이 꺼져 있을 때만 켜고 서보·Control Manager는 건드리지 않는다.
+서보 투입·Control Manager 활성화는 제어 시작 시 prepare_control()에서만 한다.
 
-명령은 IK가 낸 관절각을 목표로 하는 관절 임피던스 스트림이다:
-    body = torso(6) + right_arm(7) + left_arm(7) 각각 JointImpedanceControlCommand,
-    head(2) JointPositionCommand.
-    임피던스라 접촉하면 stiffness만큼 밀리고 토크 제한에서 포화된다 (위치 명령은 끝까지 위치를 고집한다).
-    중력 보상은 SDK 제어기가 피드포워드로 더하므로 낮은 stiffness에서도 팔이 처지지 않는다.
-    관절 순서는 SDK 구성요소 순서(torso_0.., right_arm_0.., left_arm_0.., head_0..)로
-    이름에서 조립하므로 상위가 주는 사전의 순서에 의존하지 않는다.
+명령: IK 관절각을 목표로 하는 스트림
+    body = torso(6) + right_arm(7) + left_arm(7) 각각 JointImpedanceControlCommand, head(2) JointPositionCommand.
+    관절 순서는 SDK 구성요소 순서(torso_0.., right_arm_0.., left_arm_0.., head_0..)대로 이름에서 조립한다.
 
-상태 콜백은 SDK 내부 스레드에서 호출되므로, 최신 값 한 벌만 락으로 보호해 보관하고
-소비자(상태 서비스)는 스냅샷만 가져간다.
+상태 콜백(SDK 스레드)은 최신 값 한 벌을 락으로 보호해 보관하고, 소비자는 스냅샷을 가져간다.
 """
 
 import logging
@@ -40,7 +34,7 @@ class Rby1Backend(RobotBackend):
 
     def __init__(self, address: str = config.ROBOT_ADDRESS, rate_hz: float = config.ROBOT_STATE_RATE_HZ,
                  hand: HandBackend | None = None):
-        """hand: 측정 손가락 굽힘을 대신 제공할 손 백엔드 (본체 gRPC에는 손 값이 없다)."""
+        """hand: 측정 손가락 굽힘을 제공할 손 백엔드."""
         self._address = address
         self._rate_hz = rate_hz
         self._hand = hand
@@ -80,19 +74,13 @@ class Rby1Backend(RobotBackend):
         return list(self._joint_names)
 
     def set_velocity_limits(self, limits: dict[str, float]):
-        """명령에 실을 관절별 속도 상한 {관절명: rad/s}을 설정한다. 반환값 없음.
-
-        SDK 쪽 안전 상한이다. 없는 관절은 SDK가 URDF 한계를 쓴다.
-        """
+        """명령에 실을 관절별 속도 상한 {관절명: rad/s}을 설정한다. 반환값 없음."""
         self._velocity_limits = dict(limits)
 
     # ── 연결·상태 ────────────────────────────────────────────────────────────
 
     def connect(self) -> bool:
-        """로봇에 연결하고 상태 구독을 시작한다. 반환: 성공 여부.
-
-        연결 실패는 예외가 아니라 False로 알린다 — 로봇이 없어도 서버는 시뮬레이션으로 떠야 한다.
-        """
+        """로봇에 연결하고 상태 구독을 시작한다. 반환: 성공 여부 (실패는 예외 대신 False)."""
         # 선택 의존성 rby1-sdk 로드 (없으면 실로봇 비활성)
         try:
             import rby1_sdk as rby
@@ -126,10 +114,7 @@ class Rby1Backend(RobotBackend):
         return True
 
     def _ensure_power(self) -> bool:
-        """전원이 꺼져 있으면 켠다. 반환: 전원이 켜져 있는지.
-
-        전원이 꺼진 상태에서는 인코더 값이 0으로만 올라와 시각화가 무의미하다.
-        """
+        """전원이 꺼져 있으면 켠다. 반환: 전원이 켜져 있는지."""
         try:
             if self._robot.is_power_on(".*"):
                 return True
@@ -176,10 +161,7 @@ class Rby1Backend(RobotBackend):
             return None if stale else dict(self._positions)
 
     def hand_fingers(self) -> dict[str, list[float]] | None:
-        """손가락 측정 굽힘을 반환한다 (손 백엔드가 없거나 준비 전이면 None).
-
-        손은 본체 gRPC가 아니라 별도 버스에 있어 손 백엔드에 위임한다.
-        """
+        """손 백엔드의 손가락 측정 굽힘을 반환한다 (손 백엔드가 없거나 준비 전이면 None)."""
         if self._hand is None:
             return None
         return self._hand.fingers()
@@ -187,10 +169,9 @@ class Rby1Backend(RobotBackend):
     # ── 제어 준비 ────────────────────────────────────────────────────────────
 
     def prepare_control(self) -> bool:
-        """전원·서보·Control Manager를 명령 수신 가능 상태로 만든다. 반환: 성공 여부 (블로킹).
+        """전원 → 서보 → CM 폴트 리셋 → 머리 PID 게인 → CM 활성화 순으로 제어를 준비한다 (준비된 단계는 건너뜀).
 
-        순서: 전원 → 서보 → CM 폴트 리셋 → 머리 PID 게인 → CM 활성화.
-        이미 준비된 단계는 건너뛴다 (반복 호출해도 로봇이 흔들리지 않는다).
+        반환: 성공 여부 (블로킹).
         """
         if self._robot is None:
             return False
@@ -241,10 +222,7 @@ class Rby1Backend(RobotBackend):
             return False
 
     def _apply_head_gains(self) -> bool:
-        """머리 관절 위치 PID 게인을 적용한다. 반환: 성공 여부.
-
-        Control Manager가 켜져 있으면 끄고 Idle이 된 뒤 게인을 적용한다.
-        """
+        """Control Manager를 끈 상태에서 머리 관절 위치 PID 게인을 적용한다. 반환: 성공 여부."""
         rby = self._rby
         robot = self._robot
         # CM이 켜져 있으면 끄고, Idle로 내려올 때까지 기다린다
@@ -268,6 +246,7 @@ class Rby1Backend(RobotBackend):
 
     def _log_robot_reason(self):
         """로봇 측 최근 로그에서 Control Manager 관련 줄을 서버 로그로 옮긴다. 반환값 없음."""
+        # 최근 로그 30줄 중 Control Manager 관련 줄 출력
         try:
             for entry in self._robot.get_last_log(30):
                 message = getattr(entry, "message", str(entry))
@@ -279,10 +258,7 @@ class Rby1Backend(RobotBackend):
     # ── 명령 스트림 ──────────────────────────────────────────────────────────
 
     def start_stream(self) -> bool:
-        """연속 명령 스트림을 연다. 반환: 성공 여부 (블로킹, 제어 준비 대기 포함).
-
-        다른 제어가 돌고 있으면 취소하고 Idle이 될 때까지 기다린 뒤 연다.
-        """
+        """진행 중인 제어를 취소하고 연속 명령 스트림을 연다. 반환: 성공 여부 (블로킹)."""
         if self._robot is None:
             return False
         rby = self._rby
@@ -304,15 +280,14 @@ class Rby1Backend(RobotBackend):
             return False
 
     def send_targets(self, named: dict[str, float], dt: float) -> bool:
-        """한 주기의 관절 목표를 스트림으로 보낸다. 반환: 성공 여부.
-
-        실패(예외·스트림 종료)면 스트림을 닫고 False를 돌려준다 — 상위가 제어 해제로 처리한다.
-        """
+        """한 주기의 관절 목표를 스트림으로 보낸다. 반환: 성공 여부 (실패 시 스트림을 닫는다)."""
         if self._stream is None:
             return False
+
+        # 명령 최소 도달 시간·유지 시간
         rby = self._rby
         min_time = dt * config.CONTROL_MIN_TIME_FACTOR
-        hold_time = dt * config.CONTROL_HOLD_TIME_FACTOR
+        hold_time = config.CONTROL_HOLD_TIME_S
         try:
             # 몸통(토르소·양팔) 임피던스 명령과 머리 위치 명령을 조립해 전송
             body = (
@@ -335,11 +310,7 @@ class Rby1Backend(RobotBackend):
             return False
 
     def _joint_command(self, named: dict, joints: list[str], min_time: float, hold_time: float):
-        """구성요소 하나의 JointPositionCommand 빌더를 만들어 반환한다.
-
-        named에서 joints 순서대로 값을 뽑는다 (누락 관절은 KeyError → 호출부가 실패로 처리).
-        속도 상한은 set_velocity_limits로 받은 값이 전부 있을 때만 싣는다 (일부만 주면 SDK가 거부).
-        """
+        """구성요소 하나의 JointPositionCommand 빌더를 joints 순서로 만들어 반환한다."""
         rby = self._rby
         builder = (
             rby.JointPositionCommandBuilder()
@@ -351,11 +322,7 @@ class Rby1Backend(RobotBackend):
         return builder
 
     def _impedance_command(self, named: dict, joints: list[str], gain_key: str, min_time: float, hold_time: float):
-        """구성요소 하나의 JointImpedanceControlCommand 빌더를 만들어 반환한다.
-
-        gain_key: config.IMPEDANCE_GAINS의 항목("torso"/"arm") — stiffness·토크 제한·감쇠비를 싣는다.
-        목표·속도 상한 처리는 _joint_command와 같다.
-        """
+        """구성요소 하나의 JointImpedanceControlCommand 빌더를 만들어 반환한다 (게인은 IMPEDANCE_GAINS[gain_key])."""
         rby = self._rby
         gains = config.IMPEDANCE_GAINS[gain_key]
         builder = (
@@ -378,10 +345,7 @@ class Rby1Backend(RobotBackend):
             )
 
     def stop_stream(self):
-        """명령 스트림을 닫는다 (열려 있지 않으면 무시). 반환값 없음.
-
-        스트림을 닫아도 서보는 켜진 채라 로봇은 현재 자세를 유지한다.
-        """
+        """명령 스트림을 닫는다 (열려 있지 않으면 무시, 서보는 유지). 반환값 없음."""
         stream, self._stream = self._stream, None
         if stream is None:
             return
@@ -396,10 +360,7 @@ class Rby1Backend(RobotBackend):
     # ── 종료 ────────────────────────────────────────────────────────────────
 
     def disconnect(self):
-        """스트림·상태 구독을 멈추고 연결을 닫는다. 반환값 없음.
-
-        서보·Control Manager는 끄지 않는다 — 로봇이 자세를 잡은 채 남는 편이 갑자기 풀리는 것보다 안전하다.
-        """
+        """스트림·상태 구독을 멈추고 연결을 닫는다 (서보·Control Manager는 유지). 반환값 없음."""
         if self._robot is None:
             return
         self.stop_stream()

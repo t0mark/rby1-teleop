@@ -1,19 +1,6 @@
-"""팔 리타게팅: follow 클러치 + 상대 델타 방식으로 조작자 손 포즈를 로봇 손 TCP 목표로 바꾼다.
+"""팔 리타게팅: follow 클러치와 상대 델타 방식으로 조작자 손 포즈를 로봇 손 TCP 목표로 바꾼다.
 
-동작 방식:
-- **공통 샘플의 follow가 True인 동안만 추종한다** (클러치 — VR 손 추적은 추적 중 항상, 수동 조작은 grip을 켠 동안)
-- engagement 순간의 손 포즈와 로봇 TCP 포즈를 앵커로 잡고, 이후 손의 **델타**만 이식:
-    목표 위치 = TCP앵커 + R_몸통앵커ᵀ·(손 현재 - 손앵커)      [1m = 1m]
-    목표 자세 = Δ자세 · TCP앵커자세,  Δ자세 = R_몸통앵커ᵀ·(R_손현재 · R_손앵커⁻¹)·R_몸통앵커
-- 목표가 항상 로봇의 현재 자세에서 연속적으로 시작한다
-- follow가 꺼지거나 손 포즈가 비정상이면 해당 팔은 현재 자세 유지 (solver의 hold)
-- 손 위치·자세만 목표로 넘긴다 — 팔 자세(팔꿈치)는 IK가 ready 자세 쪽으로 정한다
-
-좌표 처리:
-- 손 포즈는 로봇 좌표계(webxr_to_robot 상사변환 완료) 입력
-- 손 델타는 룸(트래킹 공간) 기준으로 잰다
-- 델타의 방향은 engagement 순간의 사람 몸통 yaw(어깨선+중력)로 재표현하고, 몸통 프레임은 체결 동안 고정한다
-- 조인트 의미: 어깨 볼 = *-arm-upper 원점
+체결 순간의 손·TCP·몸통 yaw를 앵커로 잡고, 몸통 프레임으로 재표현한 손 델타를 TCP 앵커에 적용한다.
 """
 
 import logging
@@ -48,11 +35,8 @@ def _joint_position(joints: dict, name: str) -> np.ndarray | None:
 
 
 def _human_torso_rotation(joints: dict) -> np.ndarray | None:
-    """사람 몸통 기준 회전(3x3, 열 = [전방, 좌, 상])을 로봇 프레임 기준으로 구성해 반환한다.
-
-    좌축 = 오른어깨→왼어깨 방향의 수평 성분, 상축 = 중력 상방향, 전방축 = 좌축×상축.
-    어깨가 없거나 어깨선이 수직에 가까우면 None을 반환한다.
-    """
+    """어깨선과 중력으로 사람 몸통 회전(3x3, 열 = [전방, 좌, 상])을 구성해 반환한다 (어깨가 없거나 어깨선이 수직이면 None)."""
+    # 좌우 어깨 위치 조회
     left_shoulder = _joint_position(joints, _SHOULDER_BALL["left"])
     right_shoulder = _joint_position(joints, _SHOULDER_BALL["right"])
     if left_shoulder is None or right_shoulder is None:
@@ -76,6 +60,7 @@ class ArmRetargeter:
     """클러치 engagement 상태(손·TCP·몸통 앵커)를 관리하고 샘플→손 TCP 목표 변환을 수행한다."""
 
     def __init__(self):
+        # 손별 클러치 체결 여부
         self._engaged = {"left": False, "right": False}
 
         # engagement 앵커: 손(룸 프레임 pos·rot), TCP(로봇 프레임 pos·rot), 몸통 yaw 회전(3x3)
@@ -88,14 +73,15 @@ class ArmRetargeter:
         self._warn_times = {}
 
     def map(self, sample: dict, current_fk: dict) -> dict:
-        """샘플과 현재 로봇 FK로 양팔 손 TCP 목표를 만든다.
+        """로봇 좌표계 샘플과 현재 손 TCP 포즈 {side: {"wrist": (pos, quat)}}로 양팔 손 TCP 목표를 만든다.
 
-        sample: RtcHub.latest_robot 형식. current_fk: RobotModel.fk_frames(현재 q).
         반환: {side: {wrist_pos, wrist_quat} | None} — None이면 해당 팔 현재 자세 유지.
         """
+        # 사람 몸통 회전 구성
         joints = (sample.get("body") or {}).get("joints", {})
         torso_rotation = _human_torso_rotation(joints)
 
+        # 손별 목표 계산
         targets = {}
         for side in ("left", "right"):
             pose = hand_pose(sample, side)
@@ -151,7 +137,7 @@ class ArmRetargeter:
         return hand_pos, R.from_quat(hand_quat).as_matrix()
 
     def disengage_all(self):
-        """전체 클러치를 해제한다 (트래킹 두절 시 서비스가 호출). 반환값 없음."""
+        """전체 클러치를 해제한다 (로봇 sync_epoch 변경·following 이탈 시 RobotLink가 호출). 반환값 없음."""
         for side in ("left", "right"):
             self._release(side, "전체 해제")
 

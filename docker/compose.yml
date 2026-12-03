@@ -1,39 +1,112 @@
 # compose 프로젝트 이름 고정
 name: rby1-web-teleop
 
+# 서비스 4개 (ROS 2 Jazzy로 서로 통신한다)
+#   사람 인터페이스 이미지(operator): vr(웹 HTTPS·WebRTC·팔 리타게팅), glove(Manus 장갑·손 리타게팅)
+#   로봇 제어 이미지(robot):          robot(IK·제어·상태·영상 발행), hand(Inspire 손)
+
+# 공통 설정: 호스트 네트워크·IPC(DDS 공유 메모리), 저장소 마운트, 자동 재기동, 로그 제한
+x-common: &common
+  # 호스트 네트워크 사용 (로봇 gRPC·Quest 직결·WebRTC ICE·Inspire Modbus TCP·DDS)
+  network_mode: host
+  # 호스트 IPC 사용 (컨테이너 간 DDS 공유 메모리 전송)
+  ipc: host
+  volumes:
+    # 저장소 루트 → /workspace (RBY1 URDF·메시는 assets/rby1a로 함께 마운트)
+    - ..:/workspace
+  # 비정상 종료·재부팅 시 자동 재기동 (수동 stop한 경우는 제외)
+  restart: unless-stopped
+  # docker stop의 SIGTERM 후 종료 정리 대기 시간
+  stop_grace_period: 30s
+  # docker logs 크기 제한
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+# ROS 2 통신 범위: 도메인 ID와 탐색 범위 (기본 localhost만, 외부 PC 입력을 받으려면 docker/.env에서 SUBNET으로 지정)
+x-ros-environment: &ros-environment
+  ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
+  ROS_AUTOMATIC_DISCOVERY_RANGE: ${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}
+
+# 사람 인터페이스 이미지 빌드 (Manus SDK·teleop_msgs를 추가 빌드 컨텍스트로 받는다)
+x-operator-build: &operator-build
+  context: .
+  dockerfile: operator.Dockerfile
+  additional_contexts:
+    # Manus SDK Python 패키지 (reference/manusSDK에 둔 MANUS 배포 SDK)
+    manus_sdk: ../reference/manusSDK/Python
+    # teleop_msgs 인터페이스 패키지
+    ros_pkgs: ../ros
+
+# 로봇 제어 이미지 빌드 (teleop_msgs를 추가 빌드 컨텍스트로 받는다)
+x-robot-build: &robot-build
+  context: .
+  dockerfile: robot.Dockerfile
+  additional_contexts:
+    # teleop_msgs 인터페이스 패키지
+    ros_pkgs: ../ros
+
 services:
-  teleop:
-    container_name: airlab_hw_teleop
-    image: t0mark251/rby1-web-teleop:latest
-    build:
-      context: .
-      dockerfile: Dockerfile
-      # Manus SDK Python 패키지 (MANUS 배포 SDK를 reference/manusSDK에 풀어 둔다 — README 참고)
-      additional_contexts:
-        manus_sdk: ../reference/manusSDK/Python
-    # 호스트 네트워크 사용 (로봇 gRPC·Quest 직결·WebRTC ICE)
-    network_mode: host
+  # 웹 클라이언트 HTTPS·WebRTC 접속, 팔·머리 리타게팅, robot 서비스 중계 (로그: logs/vr.log)
+  vr:
+    <<: *common
+    container_name: airlab_hw_vr
+    image: t0mark251/rby1-web-teleop-operator:latest
+    build: *operator-build
+    environment:
+      <<: *ros-environment
+    command: python -m teleop.vr_main
+
+  # Manus 장갑 키포인트 발행, Inspire 손 리타게팅 (로그: logs/glove.log)
+  glove:
+    <<: *common
+    container_name: airlab_hw_glove
+    image: t0mark251/rby1-web-teleop-operator:latest
+    build: *operator-build
     volumes:
-      # 저장소 루트 → /workspace (RBY1 URDF·메시는 assets/rby1a로 함께 마운트)
+      # 저장소 루트 → /workspace
+      - ..:/workspace
+      # 장치 노드 전체 노출 (Manus 동글, 열 수 있는 장치는 아래 cgroup 규칙으로 제한)
+      - /dev:/dev
+    # USB(189) 문자 장치만 접근 허용 (Manus 동글)
+    device_cgroup_rules:
+      - "c 189:* rmw"
+    environment:
+      <<: *ros-environment
+      # OpenMP·MKL 연산 스레드 수를 1개로 제한
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    command: python -m teleop.glove_main
+
+  # IK·로봇 제어·상태 방송·카메라 영상 발행 (로그: logs/robot.log)
+  robot:
+    <<: *common
+    container_name: airlab_hw_robot
+    image: t0mark251/rby1-web-teleop-robot:latest
+    build: *robot-build
+    volumes:
+      # 저장소 루트 → /workspace
       - ..:/workspace
       # 장치 노드 전체 노출 (D455 UVC 노드·USB 장치, 열 수 있는 장치는 아래 cgroup 규칙으로 제한)
       - /dev:/dev
-    # USB(189)·V4L(81) 문자 장치만 접근 허용 (D455, Manus 동글)
+    # USB(189)·V4L(81) 문자 장치만 접근 허용 (D455)
     device_cgroup_rules:
       - "c 189:* rmw"
       - "c 81:* rmw"
-    # 비정상 종료·재부팅 시 자동 재기동 (수동 stop한 경우는 제외)
-    restart: unless-stopped
     environment:
+      <<: *ros-environment
       # 초기 실행 모드 (기본 dev, 호스트별 값은 docker/.env에서 지정)
-      - TELEOP_MODE=${TELEOP_MODE:-dev}
-    # 서버 실행 (기동 실패 시 restart 정책으로 재시도, 서버 로그는 logs/web_api.log, 콘솔 출력은 docker logs)
-    command: python -m teleop.main
-    # docker stop의 SIGTERM 후 종료 정리 대기 시간
-    stop_grace_period: 30s
-    # docker logs 크기 제한
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+      TELEOP_MODE: ${TELEOP_MODE:-dev}
+    command: python -m teleop.robot_main
+
+  # Inspire 손 구동 (모드는 robot 서비스가 /hand/mode로 알린다, 로그: logs/hand.log)
+  hand:
+    <<: *common
+    container_name: airlab_hw_hand
+    image: t0mark251/rby1-web-teleop-robot:latest
+    build: *robot-build
+    environment:
+      <<: *ros-environment
+    command: python -m teleop.hand_main

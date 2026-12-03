@@ -1,20 +1,7 @@
-"""Inspire RH56E2 손 STEP → 링크별 GLB + 손 URDF 조각 생성 도구 (1회성, 결과는 assets/inspire_hand/에 둔다).
+"""Inspire RH56E2 손 STEP(오른손)에서 양손 링크별 GLB와 손 URDF 조각을 만들어 assets/inspire_hand/에 쓰는 도구.
 
 사용 (호스트, 도구 전용 의존성: pip install cadquery-ocp open3d):
     python3 tools/build_inspire_hand.py <RH56E2-R-T1.STEP 경로>
-
-입력은 오른손 STEP 하나다. 왼손 STEP은 오른손을 z_s로 거울 반사한 형상이라(부품 위치 일치 확인),
-왼손은 손 로컬 좌표에서 y 거울로 만든다 (관절축은 굽힘 방향이 유지되게 -M·a).
-
-좌표 규약 (STEP mm → 손 로컬 m): 원점 = 손목 장착 플랜지 중심, 손가락 +y_s → -z, 손바닥 앞 -z_s → -x, x_s → -y.
-손 로컬 프레임은 ee_{side} 프레임에 장착 회전(z축 ∓90°, 오른손 -90°)으로 붙는다 — 녹화 depth에 손 메시를 투영해
-엄지·손가락 위치가 실제와 겹치는 각도로 정했다. 장착 회전은 URDF 조각의 장착 관절 rpy에 들어간다.
-
-링크 (부품은 STEP 조립 경로의 NAUO 번호):
-    hand_base       손바닥 본체·손목 어댑터·손가락 축 받침
-    {finger}_proximal / {finger}_distal   검지·중지·약지·새끼 (근위·원위 마디, 핀 구멍 원 검출로 관절 위치 확인)
-    thumb_yaw / thumb_distal              엄지 본체 / 끝마디 (STEP에서 엄지가 두 부품으로 단순화되어 있음)
-관절 각 0 = STEP 자세. 손가락 굽힘 값 → 관절각 변환은 teleop/robot/robot_model.py가 한다.
 """
 
 import os
@@ -36,29 +23,33 @@ from OCP.TopExp import TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
 
+# 저장소 루트와 출력 폴더
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = REPO_ROOT / "assets" / "inspire_hand"
 
 # STEP(mm) → 손 로컬(m): 행 = 로컬 축, 열 = STEP 축. 원점 = 장착 플랜지 중심 (STEP 좌표)
 FLANGE_MM = np.array([-8.3, -111.0, 111.8])
 R_LOCAL_STEP = np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]], dtype=float)
-# ee 프레임 기준 장착 회전 (z축, rad): 오른손 -90°, 왼손 +90° (거울)
-MOUNT_YAW = {"right": -np.pi / 2, "left": np.pi / 2}
+# ee 프레임 기준 손 장착 회전 (z축, rad)
+MOUNT_YAW = {"right": np.radians(-89.4), "left": np.radians(97.7)}
+# ee 프레임 기준 손 장착 위치 (z, m)
+MOUNT_Z = -0.012
 
-# 손가락: (근위 부품, 원위 부품, 손가락 x 중심 mm, 근위 핀 (y, z) mm, 원위 핀 (y, z) mm)
+# 네 손가락: (근위 부품, 원위 부품, 손가락 x 중심 mm, 근위 핀 (y, z) mm, 원위 핀 (y, z) mm)
 FINGERS = {
     "index": ("NAUO184", "NAUO178", -40.5, (45.43, 111.27), (78.6, 108.14)),
     "middle": ("NAUO183", "NAUO177", -19.0, (46.04, 111.27), (78.6, 108.14)),
     "ring": ("NAUO182", "NAUO181", 3.5, (45.17, 111.27), (78.6, 108.14)),
     "little": ("NAUO186", "NAUO176", 25.5, (42.82, 111.27), (76.0, 108.14)),
 }
+# 손바닥 본체(hand_base) 부품
 BASE_PARTS = ("NAUO168", "NAUO169", "NAUO170", "NAUO175", "NAUO179", "NAUO180")
 # 손가락 굽힘축 (STEP): x_s 음의 방향 회전 = +y_s 손가락이 손바닥 앞(-z_s)으로 굽는다
 FINGER_AXIS_STEP = np.array([-1.0, 0.0, 0.0])
-# 엄지: 회전축 = 손바닥 평면과 평행한 y_s 방향 (x -55, z 74.5). 음의 y_s 회전이 손바닥 앞·손가락 쪽으로 대향
+# 엄지 회전 관절: 피벗(STEP mm)과 축(STEP, 손바닥 평면과 평행한 -y_s 방향)
 THUMB_YAW_PIVOT_MM = np.array([-55.0, -22.0, 74.5])
 THUMB_YAW_AXIS_STEP = np.array([0.0, -1.0, 0.0])
-# 엄지 굽힘 핀 (세 축 투영 모두에서 같은 반지름 2.65 mm 원으로 검출된 점)
+# 엄지 굽힘 관절 피벗 (STEP mm)
 THUMB_BEND_PIVOT_MM = np.array([-93.5, -6.4, 36.8])
 
 # 관절 범위 (rad, URDF limit): 손가락 마디 0-80°, 엄지 회전·굽힘은 STEP 자세를 기준으로 한 범위
@@ -66,20 +57,23 @@ FINGER_LIMIT = (0.0, np.radians(80.0))
 THUMB_YAW_LIMIT = (np.radians(-52.5), np.radians(22.5))
 THUMB_BEND_LIMIT = (np.radians(-37.4), np.radians(45.7))
 
-# 링크별 삼각형 목표 (웹 표시·마스크 계산 부담 기준)
+# 링크별 메시 삼각형 수 상한 (웹 표시용)
 TRI_TARGET = {"hand_base": 8000, "proximal": 1500, "distal": 1200, "thumb_yaw": 3000, "thumb_distal": 1200}
-# 표시 색 (실물 검정 무광에 가깝게, 조명에서 형상이 보이는 정도의 짙은 회색)
+# 메시 표시 색 (짙은 회색, RGB 0-1)
 MESH_COLOR = (0.22, 0.22, 0.24)
 
 
 def read_step_parts(path: str) -> dict:
     """STEP의 모든 부품을 {조립 경로: (verts mm (N,3), faces (M,3))}로 읽어 반환한다."""
+    # STEP 파일을 XCAF 문서로 읽기
     doc = TDocStd_Document(TCollection_ExtendedString("doc"))
     reader = STEPCAFControl_Reader()
     reader.SetNameMode(True)
     if reader.ReadFile(path) != 1:
         raise SystemExit(f"STEP 읽기 실패: {path}")
     reader.Transfer(doc)
+
+    # 최상위 형상부터 조립 트리를 내려가며 부품 수집
     tool = XCAFTool(doc)
     roots = TDF_LabelSequence()
     tool.st.GetFreeShapes(roots)
@@ -92,22 +86,27 @@ class XCAFTool:
     """XCAF 조립 트리를 내려가며 부품 형상을 테셀레이션해 모은다."""
 
     def __init__(self, doc):
+        """doc: STEP을 읽은 XCAF 문서. 형상 도구와 부품 저장소를 준비한다."""
         from OCP.XCAFDoc import XCAFDoc_DocumentTool
         self.st = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
         self.parts = {}
 
     @staticmethod
     def name(label) -> str:
+        """라벨 이름을 반환한다 (없으면 "?")."""
         attr = TDataStd_Name()
         return attr.Get().ToExtString() if label.FindAttribute(TDataStd_Name.GetID_s(), attr) else "?"
 
     def walk(self, label, loc, trail):
         """참조는 위치를 누적해 따라가고, 조립품은 자식으로, 부품은 테셀레이션해 저장한다."""
+        # 참조: 위치를 누적해 참조 대상 형상으로 내려간다
         if self.st.IsReference_s(label):
             ref = TDF_Label()
             self.st.GetReferredShape_s(label, ref)
             self.walk(ref, loc.Multiplied(self.st.GetLocation_s(label)), trail + [self.name(label)])
             return
+
+        # 조립품: 자식 구성 요소로 내려간다
         if self.st.IsAssembly_s(label):
             comps = TDF_LabelSequence()
             self.st.GetComponents_s(label, comps, False)
@@ -136,6 +135,8 @@ class XCAFTool:
                     faces.append((base + a - 1, base + c - 1, base + b - 1) if reversed_face
                                  else (base + a - 1, base + b - 1, base + c - 1))
             explorer.Next()
+
+        # 조립 경로를 키로 부품 메시 저장
         key = "/".join(trail + [self.name(label)])
         self.parts[key] = (np.array(verts, float).reshape(-1, 3), np.array(faces, np.int64).reshape(-1, 3))
 
@@ -147,6 +148,7 @@ def to_local(p_mm) -> np.ndarray:
 
 def merge_parts(parts: dict, keys) -> tuple[np.ndarray, np.ndarray]:
     """조립 경로에 /NAUO###/가 들어간 부품들을 하나의 메시로 합쳐 반환한다."""
+    # 부품별 정점을 이어 붙이고 면 인덱스를 정점 오프셋만큼 이동
     verts, faces, offset = [], [], 0
     for key in keys:
         matched = [v for path, v in parts.items() if f"/{key}/" in path]
@@ -160,10 +162,8 @@ def merge_parts(parts: dict, keys) -> tuple[np.ndarray, np.ndarray]:
 
 
 def thumb_bend_axis(parts: dict) -> np.ndarray:
-    """엄지 굽힘축(STEP)을 반환한다: 본체 방향(회전 피벗→굽힘 피벗)과 끝마디 방향이 이루는 평면의 법선.
-
-    양의 회전이 본체-끝마디 사이 굽힘을 키우는 방향이다.
-    """
+    """엄지 굽힘축(STEP)을 반환한다: 본체 방향(회전 피벗→굽힘 피벗)과 끝마디 방향이 이루는 평면의 단위 법선."""
+    # 본체 방향과 끝마디 방향의 외적을 정규화
     tip, _ = merge_parts(parts, ["NAUO173"])
     body_dir = THUMB_BEND_PIVOT_MM - THUMB_YAW_PIVOT_MM
     tip_dir = tip.mean(axis=0) - THUMB_BEND_PIVOT_MM
@@ -173,6 +173,7 @@ def thumb_bend_axis(parts: dict) -> np.ndarray:
 
 def link_specs(parts: dict) -> list[dict]:
     """링크 정의 목록을 반환한다: 이름, 부모, 부품, 관절 피벗(STEP mm), 관절축(STEP), 범위, 삼각형 목표."""
+    # 손바닥 본체, 네 손가락 근위·원위 마디, 엄지 본체·끝마디 순서
     specs = [{"name": "hand_base", "parent": None, "parts": BASE_PARTS, "pivot": None, "axis": None,
               "limit": None, "target": TRI_TARGET["hand_base"]}]
     for finger, (prox, dist, x, (yp, zp), (yd, zd)) in FINGERS.items():
@@ -193,11 +194,14 @@ def link_specs(parts: dict) -> list[dict]:
 
 def simplify(verts: np.ndarray, faces: np.ndarray, target: int) -> o3d.geometry.TriangleMesh:
     """중복·퇴화를 정리하고 삼각형 수를 target 이하로 줄인 메시를 반환한다."""
+    # 중복 정점·삼각형과 퇴화 삼각형 정리
     mesh = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(verts), o3d.utility.Vector3iVector(faces))
     mesh.merge_close_vertices(1e-5)
     mesh.remove_duplicated_triangles()
     mesh.remove_degenerate_triangles()
     mesh.remove_unreferenced_vertices()
+
+    # 삼각형 수가 상한을 넘으면 quadric 축소
     if len(mesh.triangles) > target:
         mesh = mesh.simplify_quadric_decimation(target)
     return mesh
@@ -214,6 +218,7 @@ def write_glb(path: Path, verts: np.ndarray, faces: np.ndarray):
 
 def build(parts: dict):
     """양손 GLB와 URDF 조각을 만든다. 반환값 없음."""
+    # 링크 정의와 메시 출력 폴더 준비
     specs = link_specs(parts)
     mesh_dir = OUT_DIR / "meshes"
     mesh_dir.mkdir(parents=True, exist_ok=True)
@@ -232,12 +237,15 @@ def build(parts: dict):
     for side in ("right", "left"):
         # 왼손: 손 로컬 y 거울 (정점 반사 + 감김 교정, 관절축 -M·a)
         mirror = np.diag([1.0, -1.0, 1.0]) if side == "left" else np.eye(3)
+
+        # URDF 조각: ee 프레임에 손을 붙이는 고정 장착 관절
         robot = ET.Element("robot", name=f"inspire_hand_{side}")
         mount = ET.SubElement(robot, "joint", name=f"{side}_hand_mount", type="fixed")
         ET.SubElement(mount, "parent", link=f"ee_{side}")
         ET.SubElement(mount, "child", link=f"{side}_hand_base")
-        ET.SubElement(mount, "origin", xyz="0 0 0", rpy=f"0 0 {MOUNT_YAW[side]:.6f}")
+        ET.SubElement(mount, "origin", xyz=f"0 0 {MOUNT_Z}", rpy=f"0 0 {MOUNT_YAW[side]:.6f}")
 
+        # 링크별 GLB 쓰기와 시각화 링크 추가
         for spec in specs:
             name = f"{side}_{spec['name']}"
             verts, faces = local[spec["name"]]
@@ -267,6 +275,7 @@ def build(parts: dict):
             lower, upper = spec["limit"]
             ET.SubElement(joint, "limit", lower=f"{lower:.6f}", upper=f"{upper:.6f}", effort="10", velocity="5")
 
+        # 손 URDF 조각 파일 쓰기
         ET.indent(robot)
         urdf = OUT_DIR / f"inspire_hand_{side}.urdf"
         urdf.write_text(ET.tostring(robot, encoding="unicode") + "\n")
@@ -274,6 +283,7 @@ def build(parts: dict):
 
 
 def main():
+    """STEP 경로 인자를 받아 양손 GLB·URDF 조각을 만든다 (인자가 없으면 사용법 출력)."""
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
     step = sys.argv[1]
