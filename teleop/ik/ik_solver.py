@@ -1,6 +1,6 @@
 """양팔 IK 솔버: Pink(Pinocchio 기반 미분 IK)로 손 TCP 목표를 추종하는 관절 속도를 QP로 풀어 한 스텝 적분한다.
 
-QP는 손 작업(위치·자세)·ready 자세 유지 작업을 비용으로, 관절 위치(URDF ∩ 안전 한계)·속도 한계를 제약으로 둔다.
+QP는 손 작업(위치·자세)을 비용으로, 관절 위치(URDF ∩ 안전 한계)·속도 한계를 제약으로 둔다.
 """
 
 import logging
@@ -10,7 +10,7 @@ import numpy as np
 import pinocchio as pin
 from pink import Configuration, solve_ik
 from pink.limits import ConfigurationLimit, VelocityLimit
-from pink.tasks import FrameTask, PostureTask
+from pink.tasks import FrameTask
 
 from teleop.utils import config
 
@@ -74,10 +74,6 @@ class ArmIkSolver:
             for side, frame_name in self._robot_model.tcp_frame_names.items()
         }
 
-        # ready pose 유지 작업
-        self._posture_task = PostureTask(cost=config.IK_POSTURE_COST)
-        self._posture_task.set_target(self._robot_model.q_ready)
-
         # 관절 위치·속도 한계 (QP 제약)
         self._limits = [
             ConfigurationLimit(self._ik_model, config_limit_gain=config.IK_CONFIG_LIMIT_GAIN),
@@ -85,7 +81,7 @@ class ArmIkSolver:
         ]
         logger.info(
             f"IK(Pink) 구성 완료: nq={self._ik_model.nq}, QP {config.IK_QP_SOLVER}, "
-            f"비용 위치 {config.IK_POSITION_COST}·자세 {config.IK_ORIENTATION_COST}·ready {config.IK_POSTURE_COST}"
+            f"비용 위치 {config.IK_POSITION_COST}·자세 {config.IK_ORIENTATION_COST}"
         )
 
     def solve(self, targets: dict, dt: float | None = None) -> np.ndarray:
@@ -107,8 +103,8 @@ class ArmIkSolver:
         if step_dt <= 0.0:
             return self._q_prev.copy()
 
-        # 작업 구성: 체결된 팔의 손 TCP 목표 + ready 자세 유지
-        tasks = [self._posture_task]
+        # 작업 구성: 체결된 팔의 손 TCP 목표
+        tasks = []
         for side, target in targets.items():
             if target is None:
                 continue

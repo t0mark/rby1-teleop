@@ -1,7 +1,7 @@
 """팔 원격조작 오프라인 시뮬레이터: 사람 손 레퍼런스를 실제 팔 리타게팅·도달 범위 제한·IK에 넣고 결과를 이미지로 저장한다.
 
 흐름 (주기 SIM_DT_S):
-    레퍼런스 키프레임 보간 → 공통 샘플(로봇 좌표) → ArmRetargeter.map → 손 TCP 목표
+    레퍼런스 키프레임 보간 → 공통 샘플(로봇 좌표) → ArmRetargeter.map → 손목 중심(link_arm_6) 목표
         → (수정 방식) 손목 중심 도달 범위 제한 → ArmIkSolver.solve → 명령 관절각
         → 로봇 근사 모델(관절별 속도 상한 --plant-vel로 명령을 따라감) → 측정 관절각
         → 추적 오차 > CONTROL_MAX_TRACKING_ERR 이면 재동기화 (기존 방식은 앵커도 다시 잡음)
@@ -106,10 +106,10 @@ def clamp_to_reach(wrist_reach: dict, side: str, flange_pos: np.ndarray) -> tupl
     return shoulder_pos + offset * (allowed_distance / distance), True
 
 
-def tcp_poses(robot_model: RobotModel, q: np.ndarray) -> dict:
-    """축소 모델 q의 손별 손 TCP 포즈 {side: {"wrist": (pos, quat)}}를 반환한다 (리타게터 입력 형식)."""
+def flange_poses(robot_model: RobotModel, q: np.ndarray) -> dict:
+    """축소 모델 q의 손별 손목 중심(link_arm_6) 포즈 {side: {"wrist": (pos, quat)}}를 반환한다 (리타게터 입력 형식)."""
     frames = robot_model.fk_frames(q)
-    return {side: {"wrist": frames[side]["wrist"]} for side in SIDES}
+    return {side: {"wrist": frames[side]["flange"]} for side in SIDES}
 
 
 def simulate(robot_model: RobotModel, reference: dict, reanchor_on_resync: bool, use_reach_clamp: bool,
@@ -126,8 +126,8 @@ def simulate(robot_model: RobotModel, reference: dict, reanchor_on_resync: bool,
     q_command = robot_model.q_ready.copy()
     q_measured = q_command.copy()
 
-    # 이상적 목표: 처음 앵커 그대로 사람 손 델타만 옮긴 손 TCP 위치 (재동기화·제한 없음)
-    initial_tcp = {side: robot_model.fk_frames(q_command)[side]["wrist"][0].copy() for side in SIDES}
+    # 이상적 목표: 처음 앵커 그대로 사람 손목 델타만 옮긴 로봇 손목 중심 위치 (재동기화·제한 없음)
+    initial_flange = {side: robot_model.fk_frames(q_command)[side]["flange"][0].copy() for side in SIDES}
     initial_hand = {side: interpolate_hand(reference, side, 0.0) for side in SIDES}
     initial_rotation = {side: hand_rotation(reference, side, initial_hand[side]) for side in SIDES}
 
@@ -153,17 +153,16 @@ def simulate(robot_model: RobotModel, reference: dict, reanchor_on_resync: bool,
             hand_pos = interpolate_hand(reference, side, t)
             rotation = initial_rotation[side] if fixed_orientation else hand_rotation(reference, side, hand_pos)
             hands[side] = {"pos": hand_pos.tolist(), "quat": R.from_matrix(rotation).as_quat().tolist(), "follow": True}
-            record["ideal"][side][step] = initial_tcp[side] + (hand_pos - initial_hand[side])
+            record["ideal"][side][step] = initial_flange[side] + (hand_pos - initial_hand[side])
         sample = {"hands": hands, "body": {}}
 
         # 리타게팅 (현재 IK 상태 = vr이 받는 arm_state 기준)
-        tcp_targets = retargeter.map(sample, tcp_poses(robot_model, q_command))
+        flange_targets = retargeter.map(sample, flange_poses(robot_model, q_command))
 
-        # 손 TCP 목표 → 손목 중심 → (수정 방식) 도달 범위 제한 → 손 TCP 목표
+        # 손목 중심 목표 → (수정 방식) 도달 범위 제한 → 손 TCP 목표
         ik_targets = {}
         for side in SIDES:
-            tcp = pose_to_se3(tcp_targets[side]["wrist_pos"], tcp_targets[side]["wrist_quat"])
-            flange_pos, flange_quat = se3_to_pose(tcp @ np.linalg.inv(flange_to_tcp[side]))
+            flange_pos, flange_quat = flange_targets[side]["wrist_pos"], flange_targets[side]["wrist_quat"]
             if use_reach_clamp:
                 flange_pos, clamped = clamp_to_reach(wrist_reach, side, np.asarray(flange_pos))
                 if clamped:
@@ -186,7 +185,7 @@ def simulate(robot_model: RobotModel, reference: dict, reanchor_on_resync: bool,
         # 측정 자세 기록
         frames = robot_model.fk_frames(q_measured)
         for side in SIDES:
-            record["robot"][side][step] = frames[side]["wrist"][0]
+            record["robot"][side][step] = frames[side]["flange"][0]
         record["q"][step] = q_measured
     return record
 
@@ -217,7 +216,7 @@ def plot_timeline(records: dict, summaries: dict, out_dir: Path, title: str):
     colors = {"기존": "tab:red", "수정": "tab:blue"}
 
     for row, side in enumerate(SIDES):
-        # 손 위치 오차 (로봇 손 TCP - 이상 목표)
+        # 손 위치 오차 (로봇 손목 중심 - 이상 목표)
         error_axis = axes[row * 2]
         for name, record in records.items():
             error_cm = np.linalg.norm(record["robot"][side] - record["ideal"][side], axis=1) * 100

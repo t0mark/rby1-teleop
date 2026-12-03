@@ -22,7 +22,7 @@ from teleop.net.arm_retargeter import ArmRetargeter
 from teleop.ros import interfaces
 from teleop.utils import config
 from teleop.utils.inputs import hand_fingers, head_pose
-from teleop.utils.transforms import pose_to_se3, robot_points_to_webxr_matrix, se3_to_pose
+from teleop.utils.transforms import robot_points_to_webxr_matrix
 
 logger = logging.getLogger("robot_link")
 
@@ -75,8 +75,7 @@ class RobotLink:
         self._control_state = {"mode": "idle", "sync_epoch": -1}
         self._anchor_epoch = -1
 
-        # robot_config의 로봇 기하: 손별 flange → TCP 변환 4x4, 머리 (0, 0)의 카메라 시선 (yaw, pitch)
-        self._flange_to_tcp: dict[str, np.ndarray] | None = None
+        # robot_config의 로봇 기하: 머리 (0, 0)의 카메라 시선 (yaw, pitch)
         self._head_gaze_zero: tuple[float, float] | None = None
 
         # 통계: 포즈·팔 목표 발행·상태 수신·영상 프레임 수신 횟수와 통계 시작 시각
@@ -154,7 +153,7 @@ class RobotLink:
 
     def _publish_arm_targets(self, sample: dict, stamp):
         """팔 리타게팅 목표(체결된 팔) 또는 현재 arm_state(유지)를 link_arm_6 포즈로 발행한다 (robot 상태 수신 전이면 생략). 반환값 없음."""
-        if self._flange_to_tcp is None or any(state is None for state in self._arm_states.values()):
+        if any(state is None for state in self._arm_states.values()):
             return
 
         # sync_epoch가 바뀌었거나 following이 아니면 클러치 해제 (다음 체결 때 현재 arm_state로 앵커를 다시 잡는다)
@@ -164,23 +163,19 @@ class RobotLink:
             self._arm_retargeter.disengage_all()
             self._anchor_epoch = epoch
 
-        # following이면 현재 손 TCP 포즈 기준으로 리타게팅
-        tcp_targets = {}
+        # following이면 현재 손목 중심(link_arm_6) 포즈 기준으로 리타게팅
+        wrist_targets = {}
         if mode == "following":
-            current_tcp = {
-                side: {"wrist": se3_to_pose(pose_to_se3(*self._arm_states[side]) @ self._flange_to_tcp[side])}
-                for side in interfaces.SIDES
-            }
-            tcp_targets = self._arm_retargeter.map(sample, current_tcp)
+            current_wrist = {side: {"wrist": self._arm_states[side]} for side in interfaces.SIDES}
+            wrist_targets = self._arm_retargeter.map(sample, current_wrist)
 
-        # 손별 목표: 리타게팅 목표(손 TCP → link_arm_6) 또는 현재 포즈 유지
+        # 손별 목표: 리타게팅 목표 또는 현재 포즈 유지
         for side in interfaces.SIDES:
-            target = tcp_targets.get(side)
+            target = wrist_targets.get(side)
             if target is None:
                 flange_pos, flange_quat = self._arm_states[side]
             else:
-                tcp = pose_to_se3(target["wrist_pos"], target["wrist_quat"])
-                flange_pos, flange_quat = se3_to_pose(tcp @ np.linalg.inv(self._flange_to_tcp[side]))
+                flange_pos, flange_quat = target["wrist_pos"], target["wrist_quat"]
             self._arm_target_publishers[side].publish(interfaces.pose_stamped(flange_pos, flange_quat, stamp))
         self._arm_target_count += 1
 
@@ -273,11 +268,10 @@ class RobotLink:
         self._loop.call_soon_threadsafe(setattr, self._hub, "robot_config", robot_config)
 
         # 리타게팅용 로봇 기하 보관
-        if "flange_to_tcp" in robot_config and "head_gaze_zero" in robot_config:
-            self._flange_to_tcp = {side: np.asarray(matrix, dtype=float) for side, matrix in robot_config["flange_to_tcp"].items()}
+        if "head_gaze_zero" in robot_config:
             self._head_gaze_zero = tuple(robot_config["head_gaze_zero"])
         else:
-            logger.warning("robot_config에 flange_to_tcp·head_gaze_zero 없음 — 팔·머리 목표 발행 불가")
+            logger.warning("robot_config에 head_gaze_zero 없음 — 머리 목표 발행 불가")
         logger.info(f"로봇 메시 구성 수신: 링크 {len(robot_config.get('links', []))}개")
 
     def _on_mode_status(self, message: String):

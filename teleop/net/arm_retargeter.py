@@ -1,6 +1,6 @@
-"""팔 리타게팅: follow 클러치와 상대 델타 방식으로 조작자 손 포즈를 로봇 손 TCP 목표로 바꾼다.
+"""팔 리타게팅: follow 클러치와 상대 델타 방식으로 조작자 손 포즈를 로봇 손목 중심(link_arm_6) 목표로 바꾼다.
 
-체결 순간의 손·TCP·몸통 yaw를 앵커로 잡고, 몸통 프레임으로 재표현한 손 델타를 TCP 앵커에 적용한다.
+체결 순간의 손·로봇 손목·몸통 yaw를 앵커로 잡고, 몸통 프레임으로 재표현한 손 델타를 로봇 손목 앵커에 적용한다.
 """
 
 import logging
@@ -57,15 +57,15 @@ def _human_torso_rotation(joints: dict) -> np.ndarray | None:
 
 
 class ArmRetargeter:
-    """클러치 engagement 상태(손·TCP·몸통 앵커)를 관리하고 샘플→손 TCP 목표 변환을 수행한다."""
+    """클러치 engagement 상태(손·로봇 손목·몸통 앵커)를 관리하고 샘플→로봇 손목 목표 변환을 수행한다."""
 
     def __init__(self):
         # 손별 클러치 체결 여부
         self._engaged = {"left": False, "right": False}
 
-        # engagement 앵커: 손(룸 프레임 pos·rot), TCP(로봇 프레임 pos·rot), 몸통 yaw 회전(3x3)
+        # engagement 앵커: 손(룸 프레임 pos·rot), 로봇 손목(로봇 프레임 pos·rot), 몸통 yaw 회전(3x3)
         self._hand_anchor = {"left": None, "right": None}
-        self._tcp_anchor = {"left": None, "right": None}
+        self._wrist_anchor = {"left": None, "right": None}
         self._body_anchor = {"left": None, "right": None}
 
         # 경고 종류별 누적 횟수와 마지막 경고 시각 (경고 요약용)
@@ -73,7 +73,7 @@ class ArmRetargeter:
         self._warn_times = {}
 
     def map(self, sample: dict, current_fk: dict) -> dict:
-        """로봇 좌표계 샘플과 현재 손 TCP 포즈 {side: {"wrist": (pos, quat)}}로 양팔 손 TCP 목표를 만든다.
+        """로봇 좌표계 샘플과 현재 로봇 손목(link_arm_6) 포즈 {side: {"wrist": (pos, quat)}}로 양팔 손목 목표를 만든다.
 
         반환: {side: {wrist_pos, wrist_quat} | None} — None이면 해당 팔 현재 자세 유지.
         """
@@ -95,24 +95,24 @@ class ArmRetargeter:
                 continue
             hand_pos, hand_rot = hand
 
-            # engagement 순간: 손·TCP·몸통 앵커 캡처
+            # engagement 순간: 손·로봇 손목·몸통 앵커 캡처
             if not self._engaged[side]:
                 self._engaged[side] = True
                 self._hand_anchor[side] = (hand_pos.copy(), hand_rot.copy())
                 self._body_anchor[side] = torso_rotation.copy() if torso_rotation is not None else np.eye(3)
-                tcp_pos, tcp_quat = current_fk[side]["wrist"]
-                self._tcp_anchor[side] = (tcp_pos.copy(), R.from_quat(tcp_quat).as_matrix())
-                logger.info(f"클러치 engagement({side}): TCP 앵커 {np.round(tcp_pos, 3)}")
+                robot_wrist_pos, robot_wrist_quat = current_fk[side]["wrist"]
+                self._wrist_anchor[side] = (robot_wrist_pos.copy(), R.from_quat(robot_wrist_quat).as_matrix())
+                logger.info(f"클러치 engagement({side}): 손목 앵커 {np.round(robot_wrist_pos, 3)}")
 
-            # 델타 이식: 룸 프레임 손 델타를 앵커 몸통 프레임으로 재표현해 TCP 앵커에 적용
+            # 델타 이식: 룸 프레임 손 델타를 앵커 몸통 프레임으로 재표현해 로봇 손목 앵커에 적용
             hand_anchor_pos, hand_anchor_rot = self._hand_anchor[side]
-            tcp_anchor_pos, tcp_anchor_rot = self._tcp_anchor[side]
+            wrist_anchor_pos, wrist_anchor_rot = self._wrist_anchor[side]
             body_anchor_rot = self._body_anchor[side]
             hand_delta_pos = body_anchor_rot.T @ (hand_pos - hand_anchor_pos)
             hand_delta_rot = body_anchor_rot.T @ (hand_rot @ hand_anchor_rot.T) @ body_anchor_rot
             targets[side] = {
-                "wrist_pos": tcp_anchor_pos + config.ARM_SCALE * hand_delta_pos,
-                "wrist_quat": R.from_matrix(hand_delta_rot @ tcp_anchor_rot).as_quat(),
+                "wrist_pos": wrist_anchor_pos + config.ARM_SCALE * hand_delta_pos,
+                "wrist_quat": R.from_matrix(hand_delta_rot @ wrist_anchor_rot).as_quat(),
             }
         return targets
 
@@ -147,7 +147,7 @@ class ArmRetargeter:
             return
         self._engaged[side] = False
         self._hand_anchor[side] = None
-        self._tcp_anchor[side] = None
+        self._wrist_anchor[side] = None
         self._body_anchor[side] = None
         logger.info(f"클러치 해제({side}, {reason}) — 현재 자세 유지")
 

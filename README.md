@@ -367,7 +367,7 @@ docker exec airlab_hw_vr /ros_entrypoint.sh bash -c 'cd /workspace && python too
    - 팔 관절을 사람 팔(어깨 3·팔꿈치 1·전완 회전 1·손목 2)과 같게 해석해 손목 끝 회전 `arm_6`을 0°로 고정한다(`robot/robot_model.py`의 ready 값). 손목을 지나는 케이블 저항으로 `arm_6`을 크게 돌릴 수 없어서 0°로 둔다. IK는 양팔 12관절을 풀고, 명령은 14관절 모두 보낸다.
    - 손 장착(`assets/inspire_hand/*.urdf`의 `{side}_hand_mount`)은 FT 센서와 손 사이 3D 프린팅 어댑터(약 12 mm)와 장착 회전(오른손 −89.4°, 왼손 +97.7°)을 반영한다. 회전은 D455 depth 다중 장면 정합으로 추정한 값이다.
    - 매 주기 QP를 한 번 풀어 관절 속도를 구하고 적분한다.
-   - 비용: 손 TCP 위치(가장 큼) > 손 자세 > ready 자세 유지(남는 자유도인 팔꿈치만 정함)
+   - 비용: 손 TCP 위치(가장 큼) > 손 자세
    - 관절 위치 한계(URDF ∩ `SAFETY_JOINT_LIMITS`)와 속도 한계는 **제약**으로 걸어서 해가 넘지 않는다
    - 손 TCP = ee 프레임 + `HAND_TCP_OFFSET` (파지 중심)
 4. **안전 클램프** (`robot/robot_controller.py`)
@@ -400,7 +400,7 @@ docker exec airlab_hw_vr /ros_entrypoint.sh bash -c 'cd /workspace && python too
 | 모드·로그 | `TELEOP_MODE`(환경 변수, robot 서비스), `LOG_DIR` |
 | 서비스 간 통신 | `HAND_STATE_RATE_HZ`, `HAND_STATE_STALE_S`, `ROS_STATS_INTERVAL_S` (토픽·QoS는 `teleop/ros/interfaces.py`) |
 | 네트워크 | `ROBOT_ADDRESS`, `HAND_ADDRESSES`, `DIRECT_LINK_SERVER_IP`, `HTTPS_PORT` |
-| 팔 IK | `IK_POSITION_COST`, `IK_ORIENTATION_COST`, `IK_POSTURE_COST`, `IK_LM_DAMPING`, `IK_VEL_FRACTION`, `IK_MAX_JOINT_VEL`, `SAFETY_JOINT_LIMITS`, `HAND_TCP_OFFSET`, `ARM_SCALE` |
+| 팔 IK | `IK_POSITION_COST`, `IK_ORIENTATION_COST`, `IK_LM_DAMPING`, `IK_VEL_FRACTION`, `IK_MAX_JOINT_VEL`, `SAFETY_JOINT_LIMITS`, `HAND_TCP_OFFSET`, `ARM_SCALE` |
 | 로봇 제어 | `CONTROL_RATE_HZ`, `CONTROL_HOLD_TIME_S`, `ARM_TARGET_FILTER_TAU_S`, `HEAD_TARGET_FILTER_TAU_S`, `IMPEDANCE_GAINS`, `CONTROL_INPUT_TIMEOUT_S`, `CONTROL_MAX_TRACKING_ERR`, `CONTROL_BODY_VEL_FRACTION`, `CONTROL_HEAD_VEL_FRACTION` |
 | Inspire 손 | `HAND_RATE_HZ`, `HAND_SPEED`, `HAND_FORCE_LIMIT`, `HAND_FROZEN_S`, `HAND_FROZEN_MIN_GAP`(응답 정지 판정) |
 | Manus·손 리타게팅 | `MANUS_AUTO_PAIR`, `MANUS_ALLOWED_GLOVE_IDS`(비우면 모든 장갑 허용), `HAND_RETARGET_SCALING`, `HAND_RETARGET_LOW_PASS_ALPHA`, `HAND_RETARGET_RATE_HZ`, `HAND_RETARGET_STALE_S` |

@@ -81,10 +81,9 @@ HAND_TCP_OFFSET = (-0.035, 0.0, -0.122)
 # IK 기준 주기(Hz): 속도 제한 스텝 시간 계산에 쓴다
 IK_RATE_HZ = 100.0
 
-# IK(Pink 미분 IK) 작업 비용: 손 TCP 위치(1/m)·손 자세(1/rad)·ready 자세 유지(1/rad)
+# IK(Pink 미분 IK) 작업 비용: 손 TCP 위치(1/m)·손 자세(1/rad)
 IK_POSITION_COST = 1.0
 IK_ORIENTATION_COST = 0.3
-IK_POSTURE_COST = 1e-3
 # IK 손 작업의 Levenberg-Marquardt 감쇠
 IK_LM_DAMPING = 1e-3
 # IK QP 솔버 이름(qpsolvers)과 전체 감쇠
@@ -208,6 +207,9 @@ HAND_STATE_RATE_HZ = 30.0
 HAND_STATE_STALE_S = 0.5
 # ROS 링크(서비스 간 토픽 송수신) 상태 로그 주기(초)
 ROS_STATS_INTERVAL_S = 5.0
+# ROS 노드 시작 전 Fast DDS 프로필의 UDP 화이트리스트 주소가 호스트에 생길 때까지 기다리는 최대 시간(초)과 확인 간격(초)
+DDS_INTERFACE_WAIT_S = 120.0
+DDS_INTERFACE_POLL_S = 1.0
 
 # Manus 장갑: SDK 초기화·접속 재시도 대기(초), 장갑 상태 점검(자동 페어링) 주기(초), 상태 로그 주기(초)
 MANUS_RECONNECT_S = 2.0
