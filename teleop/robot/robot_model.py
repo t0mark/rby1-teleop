@@ -406,6 +406,27 @@ class RobotModel:
             upper_bounds[q_index] = min(upper_bounds[q_index], safety_upper)
         return lower_bounds, upper_bounds
 
+    def wrist_reach(self) -> dict[str, tuple[np.ndarray, float, float]]:
+        """손별 어깨 중심 위치와 손목 중심(link_arm_6 원점)까지 도달 거리 범위(m)를 반환한다: {side: (어깨 위치, 최소, 최대)}.
+
+        어깨 세 축과 손목 세 축이 각각 한 점에서 만나므로 거리는 팔꿈치(arm_3)만으로 정해지고, 팔꿈치 IK 한계 양 끝에서 잰다.
+        """
+        lower_bounds, upper_bounds = self.joint_bounds()
+        ready_frames = self.fk_frames(self._q_ready)
+        reach = {}
+        for side in ("right", "left"):
+            # 팔꿈치 IK 한계 양 끝에서 어깨 중심 → 손목 중심 거리
+            elbow_index = self._model.joints[self._model.getJointId(f"{side}_arm_3")].idx_q
+            distances = []
+            for elbow_angle in (lower_bounds[elbow_index], upper_bounds[elbow_index]):
+                q_elbow = self._q_ready.copy()
+                q_elbow[elbow_index] = elbow_angle
+                frames = self.fk_frames(q_elbow)[side]
+                distances.append(float(np.linalg.norm(frames["flange"][0] - frames["shoulder"][0])))
+
+            reach[side] = (ready_frames[side]["shoulder"][0].copy(), min(distances), max(distances))
+        return reach
+
     def velocity_limits(self) -> np.ndarray:
         """축소 모델의 관절 속도 한계(rad/s, URDF velocity)를 반환한다."""
         return self._model.velocityLimit.copy()

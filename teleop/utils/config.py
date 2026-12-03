@@ -105,6 +105,10 @@ IK_WARN_INTERVAL_S = 1.0
 
 # 안전 관절 한계 {관절명: (하한, 상한) rad}: URDF 한계와 교집합으로 IK에 적용한다
 SAFETY_JOINT_LIMITS = {
+    "right_arm_0": (-3.142, 1.047),
+    "left_arm_0": (-3.142, 1.047),
+    "right_arm_2": (-1.571, 1.571),
+    "left_arm_2": (-1.571, 1.571),
     "right_arm_3": (-2.6, -0.5),
     "left_arm_3": (-2.6, -0.5),
     "right_arm_4": (-1.571, 1.571),
@@ -159,6 +163,8 @@ HEAD_TARGET_FILTER_TAU_S = 0.1
 CONTROL_INPUT_TIMEOUT_S = 3.0
 # 추적 오차 한계(rad): 명령-측정 차이가 넘으면 명령·IK 상태를 측정 자세로 재동기화한다
 CONTROL_MAX_TRACKING_ERR = 0.5
+# 팔 목표 도달 범위 여유(m): 손목 중심을 어깨 기준 도달 거리 범위보다 이만큼 안쪽으로 제한한다
+ARM_REACH_MARGIN_M = 0.02
 # 토르소 명령 속도 상한 = URDF 속도 한계 × 이 비율
 CONTROL_BODY_VEL_FRACTION = 0.15
 # 머리 명령 속도 상한 = URDF 속도 한계 × 이 비율
@@ -175,7 +181,7 @@ HAND_RATE_HZ = 50.0
 # 실측 힘(FORCE_ACT) 읽기 분주: 루프 N회마다 1회
 HAND_FORCE_READ_DIVIDER = 5
 # 손가락 속도(0-1000)와 힘 제어 임계값(g, 0-3000): 접속 시 1회 기록
-HAND_SPEED = 500
+HAND_SPEED = 1000
 HAND_FORCE_LIMIT = 500
 # 같은 목표를 변경 없이 재전송하는 주기(초)
 HAND_RESEND_S = 1.0
@@ -229,7 +235,7 @@ HAND_RETARGET_URDF_DIR = HAND_MODEL_DIR / "retarget"
 # 사람 손 → 로봇 손 크기 배율
 HAND_RETARGET_SCALING = 1.15
 # 리타게팅 결과 저역 통과 필터 계수 (작을수록 부드럽고 지연이 크다)
-HAND_RETARGET_LOW_PASS_ALPHA = 0.2
+HAND_RETARGET_LOW_PASS_ALPHA = 0.5
 
 # 카메라 depth 사용 여부 (끄면 color만 캡처: D455 depth 스트림·정렬·후처리와 합성 depth 계산 생략, 프레임 depth = None)
 CAMERA_DEPTH_ENABLED = False

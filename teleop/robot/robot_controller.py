@@ -19,13 +19,14 @@
   제어 중 "start"·"ready"는 ready 복귀 후 추종 재개, "home"은 ready 복귀 후 해제(복귀 중엔 입력 두절 해제 없음).
 
 mode: idle(대기) / returning(ready 복귀) / following(목표 추종).
-sync_epoch: IK 상태가 목표와 무관하게 바뀔 때(제어 시작·ready 복귀 시작/완료·재동기화) 증가한다.
+sync_epoch: IK 상태가 목표와 무관하게 바뀔 때(제어 시작·ready 복귀 시작/완료) 증가한다.
 명령: OperatorLink가 래치한 명령(start/ready/home/stop)을 이 루프가 한 주기에 하나씩 소비한다.
 
 해제 조건 (스트림을 닫고 대기로, 서보는 켜진 채 그 자리에 멈춘다):
     "stop" / "home" 복귀 완료 / 팔 목표 두절(CONTROL_INPUT_TIMEOUT_S) / 전송 실패 /
     로봇 상태 수신 두절 / 제어 주기 처리 예외
-명령-측정 추적 오차가 CONTROL_MAX_TRACKING_ERR를 넘으면 명령·IK 상태를 측정 자세로 재동기화하고 추종을 이어 간다.
+명령-측정 추적 오차가 CONTROL_MAX_TRACKING_ERR를 넘으면 명령·IK 상태를 측정 자세로 재동기화하고 같은 목표로 추종을 이어 간다.
+팔 목표의 손목 중심(link_arm_6 원점)은 어깨 중심 기준 도달 범위(팔꿈치 IK 한계, ARM_REACH_MARGIN_M 여유) 안으로 자른다.
 팔 목표가 stale인 팔은 마지막 자세를 유지하고, 명령 직전 관절별 변화량을 속도 상한·위치 한계로 클램프한다.
 """
 
@@ -126,6 +127,8 @@ class RobotController:
         # 손별 flange(link_arm_6) → 손 TCP 고정 변환과 IK 상태 동기화 번호
         self._flange_to_tcp = robot_model.flange_to_tcp()
         self._sync_epoch = 0
+        # 손별 어깨 중심과 손목 중심 도달 거리 범위 (팔 목표 범위 제한용)
+        self._wrist_reach = robot_model.wrist_reach()
 
         # 관절별 명령 속도 상한 (팔: IK와 동일, 토르소·머리: URDF 대비 각 비율)
         urdf_vel_limits = robot_model.velocity_limits_named()
@@ -153,6 +156,7 @@ class RobotController:
 
         # 통계 카운터: 제어 루프(주기 수·넘침·처리 시간·IK), 전송 스레드(전송 수·건너뜀·전송 시간)
         self._clamped = 0
+        self._reach_clamped = 0
         self._resyncs = 0
         self._cycles = 0
         self._overruns = 0
@@ -188,6 +192,11 @@ class RobotController:
             f"(start=제어 시작·ready 복귀(제어 중에도), ready=ready 복귀, home=ready 복귀 후 해제, stop=해제, "
             f"팔 목표 link_arm_6 포즈, 필터 τ 팔 {config.ARM_TARGET_FILTER_TAU_S * 1000:.0f} ms·머리 "
             f"{config.HEAD_TARGET_FILTER_TAU_S * 1000:.0f} ms, 손 백엔드 {'있음' if self._hand is not None else '없음'})"
+        )
+        logger.info(
+            "손목 도달 범위 (어깨 중심 기준): " + ", ".join(
+                f"{side} {min_reach:.3f}~{max_reach:.3f} m" for side, (_, min_reach, max_reach) in self._wrist_reach.items()
+            ) + f", 여유 {config.ARM_REACH_MARGIN_M * 100:.0f} cm"
         )
 
     async def stop(self):
@@ -379,7 +388,6 @@ class RobotController:
         """제어 중 명령·IK 상태를 측정 자세로 재동기화한다 (추적 오차 초과 시, 제어 유지). 반환값 없음."""
         self._last_cmd = {joint: measured[joint] for joint in _TORSO_HEAD + _ARMS}
         self._sync_ik_to_measured(measured)
-        self._sync_epoch += 1
         self._resyncs += 1
 
     async def _update_arm_targets(self, loop, dt: float):
@@ -422,16 +430,33 @@ class RobotController:
             flange_pos, flange_quat = self._rm.fk_frames(self._last_q)[side]["flange"]
             self._filtered_arm[side] = (np.asarray(flange_pos, dtype=float), np.asarray(flange_quat, dtype=float))
 
+        # 목표 손목 중심을 도달 범위 안으로 제한
+        target_pos = self._clamp_to_reach(side, np.asarray(target[0], dtype=float))
+
         # 최신 목표 쪽으로 α만큼 이동 (위치 lerp, 회전 slerp)
         alpha = _filter_alpha(dt, config.ARM_TARGET_FILTER_TAU_S)
         filtered_pos, filtered_quat = self._filtered_arm[side]
-        filtered_pos = filtered_pos + alpha * (np.asarray(target[0], dtype=float) - filtered_pos)
+        filtered_pos = filtered_pos + alpha * (target_pos - filtered_pos)
         filtered_quat = _slerp_quat(filtered_quat, np.asarray(target[1], dtype=float), alpha)
         self._filtered_arm[side] = (filtered_pos, filtered_quat)
 
         # link_arm_6 → 손 TCP
         tcp_pos, tcp_quat = se3_to_pose(pose_to_se3(filtered_pos, filtered_quat) @ self._flange_to_tcp[side])
         return {"wrist_pos": tcp_pos, "wrist_quat": tcp_quat}
+
+    def _clamp_to_reach(self, side: str, flange_pos: np.ndarray) -> np.ndarray:
+        """손목 중심(link_arm_6 원점) 목표를 어깨 중심 기준 도달 거리 범위(여유 포함) 안으로 잘라 반환한다."""
+        # 어깨 중심에서 목표까지 거리와 허용 범위
+        shoulder_pos, min_reach, max_reach = self._wrist_reach[side]
+        offset = flange_pos - shoulder_pos
+        distance = float(np.linalg.norm(offset))
+        allowed_distance = float(np.clip(distance, min_reach + config.ARM_REACH_MARGIN_M, max_reach - config.ARM_REACH_MARGIN_M))
+
+        # 범위 안이면 그대로, 밖이면 같은 방향으로 허용 거리까지 당긴다
+        if distance < 1e-9 or allowed_distance == distance:
+            return flange_pos
+        self._reach_clamped += 1
+        return shoulder_pos + offset * (allowed_distance / distance)
 
     def _filter_head_target(self, head_target: dict[str, float], dt: float) -> dict[str, float]:
         """머리 목표를 시간 기준 필터에 통과시켜 반환한다 (필터가 비어 있으면 현재 머리 목표에서 출발)."""
@@ -682,6 +707,7 @@ class RobotController:
             )
             logger.info(
                 f"제어 중: {cycle_info}{solve_info} | {send_info} | 팔 속도 클램프 {self._clamped}회, "
+                f"도달 범위 클램프 {self._reach_clamped}회, "
                 f"추적 오차 재동기화 {self._resyncs}회, 머리 목표 yaw {np.degrees(self._head_target['head_0']):+.1f}° "
                 f"pitch {np.degrees(self._head_target['head_1']):+.1f}°"
             )
@@ -699,6 +725,7 @@ class RobotController:
         self._send_ms_acc = 0.0
         self._send_ms_max = 0.0
         self._clamped = 0
+        self._reach_clamped = 0
         self._resyncs = 0
         self._solve_ms_acc = 0.0
         self._solve_count = 0

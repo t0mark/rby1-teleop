@@ -25,10 +25,13 @@ x-common: &common
       max-size: "10m"
       max-file: "3"
 
-# ROS 2 통신 범위: 도메인 ID와 탐색 범위 (기본 localhost만, 외부 PC 입력을 받으려면 docker/.env에서 SUBNET으로 지정)
+# ROS 2 통신 설정: 도메인 ID, 탐색 범위(기본 localhost, 외부 PC와 통신하려면 docker/.env에서 SUBNET), DDS 구현과 전송 프로필
 x-ros-environment: &ros-environment
   ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
   ROS_AUTOMATIC_DISCOVERY_RANGE: ${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}
+  RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+  # Fast DDS 전송 프로필 (공유 메모리 + localhost·유선 포트 UDP)
+  FASTRTPS_DEFAULT_PROFILES_FILE: /workspace/docker/fastdds_lan.xml
 
 # 사람 인터페이스 이미지 빌드 (Manus SDK·teleop_msgs를 추가 빌드 컨텍스트로 받는다)
 x-operator-build: &operator-build
