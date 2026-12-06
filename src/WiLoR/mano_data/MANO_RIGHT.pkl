@@ -1,0 +1,1 @@
+../../../checkpoints/wilor/MANO_RIGHT.pkl

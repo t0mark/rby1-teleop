@@ -1,0 +1,4 @@
+checkpoints/
+_tmp/
+logs/
+__pycache__/

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Fast DDS 기본 참가자 프로필: 컨테이너 간은 공유 메모리, 로봇 PC(10.42.0.1)와는 유선(10.42.0.2) UDP로만 통신한다 -->
+<!-- 로봇 PC(vr-teleop docker/fastdds_lan.xml)와 같은 설정, 화이트리스트 주소만 이 PC 유선 주소로 바꿈 -->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+    <transport_descriptors>
+        <!-- 같은 호스트 프로세스 간 공유 메모리 전송 -->
+        <transport_descriptor>
+            <transport_id>shm_transport</transport_id>
+            <type>SHM</type>
+        </transport_descriptor>
+
+        <!-- UDP 전송: localhost와 유선 포트만 사용, 큰 메시지용 소켓 버퍼 32 MB -->
+        <transport_descriptor>
+            <transport_id>lan_udp_transport</transport_id>
+            <type>UDPv4</type>
+            <sendBufferSize>33554432</sendBufferSize>
+            <receiveBufferSize>33554432</receiveBufferSize>
+            <interfaceWhiteList>
+                <address>127.0.0.1</address>
+                <address>10.42.0.2</address>
+            </interfaceWhiteList>
+        </transport_descriptor>
+    </transport_descriptors>
+
+    <!-- 모든 ROS 노드에 적용되는 기본 참가자 설정: 위 두 전송만 사용 -->
+    <participant profile_name="lan_participant" is_default_profile="true">
+        <rtps>
+            <userTransports>
+                <transport_id>shm_transport</transport_id>
+                <transport_id>lan_udp_transport</transport_id>
+            </userTransports>
+            <useBuiltinTransports>false</useBuiltinTransports>
+        </rtps>
+    </participant>
+</profiles>
