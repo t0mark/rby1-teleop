@@ -1,4 +1,4 @@
-"""vr 서비스 엔트리포인트: 웹 클라이언트의 HTTPS·WebRTC 접속을 받아 팔·머리 리타게팅 후 robot 서비스와 ROS 2로 잇는다.
+"""vr 서비스 엔트리포인트: 웹 클라이언트의 HTTPS·WebRTC 접속을 받아 팔·머리 리타게팅 후 robot 서비스와 ROS 2로 잇고, 로봇 상태를 시각화한다.
 
 사용법 (컨테이너 내부):
     python -m teleop.vr_main
@@ -9,9 +9,10 @@ import inspect
 import logging
 import signal
 
-from teleop.net.robot_link import RobotLink
-from teleop.net.rtc_hub import RtcHub
-from teleop.net.web_server import WebAPIServer
+from teleop.vr.robot_link import RobotLink
+from teleop.vr.robot_visualizer import RobotVisualizer
+from teleop.vr.rtc_hub import RtcHub
+from teleop.vr.web_server import WebAPIServer
 from teleop.ros.node_runner import RosNodeRunner
 from teleop.utils import config
 from teleop.utils.log import setup_logging
@@ -50,12 +51,13 @@ async def shutdown_services(server, rtc_hub, ros_runner):
 
 
 async def run():
-    """허브·로봇 링크·HTTPS 서버를 기동하고 종료 신호(SIGTERM·SIGINT)까지 대기한다. 반환값 없음."""
-    # ROS 노드, WebRTC 허브, HTTPS 서버, 로봇 링크 생성
+    """허브·로봇 링크·로봇 시각화·HTTPS 서버를 기동하고 종료 신호(SIGTERM·SIGINT)까지 대기한다. 반환값 없음."""
+    # ROS 노드, WebRTC 허브, HTTPS 서버, 로봇 링크, 로봇 시각화 생성
     ros_runner = RosNodeRunner("vr")
     rtc_hub = RtcHub()
     server = WebAPIServer(rtc_hub)
     robot_link = RobotLink(ros_runner.node, rtc_hub)
+    robot_visualizer = RobotVisualizer(ros_runner.node, rtc_hub)
 
     # SIGTERM·SIGINT 수신 시 종료 이벤트를 세워 정리 경로로 진입
     shutdown_event = asyncio.Event()
@@ -66,6 +68,7 @@ async def run():
     # 기동 후 종료 시그널 대기, 종료·실패 시 정리
     try:
         robot_link.start()
+        robot_visualizer.start()
         ros_runner.start()
         rtc_hub.start()
         await server.start()

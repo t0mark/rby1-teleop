@@ -39,7 +39,7 @@ class GlovePublisher:
             for side in SIDES
         }
         self._hand_target_publisher = node.create_publisher(
-            JointState, interfaces.TOPIC_HAND_TARGET, interfaces.WEB_STATE_QOS,
+            JointState, interfaces.TOPIC_HAND_TARGET, interfaces.QUEUED_QOS,
         )
         self._retarget = FingerRetarget(on_fingers=self.publish_fingers)
 
@@ -66,10 +66,10 @@ class GlovePublisher:
         self._retarget.submit(side, keypoints)
 
     def publish_fingers(self, side: str, fingers: list[float]):
-        """리타게팅 결과 굽힘 [6] 0-1을 손 목표(Inspire 각도 0-1000, 출처 glove)로 발행한다 (워커 스레드에서 호출). 반환값 없음."""
+        """리타게팅 결과 굽힘 [6] 0-1을 손 목표(Inspire 각도 0-1000)로 발행한다 (워커 스레드에서 호출). 반환값 없음."""
         # 손 목표 발행과 카운트
         stamp = self._node.get_clock().now().to_msg()
-        self._hand_target_publisher.publish(interfaces.fingers_to_hand_target({side: fingers}, stamp, "glove"))
+        self._hand_target_publisher.publish(interfaces.fingers_to_hand_target({side: fingers}, stamp))
         with self._lock:
             self._target_counts[side] += 1
 

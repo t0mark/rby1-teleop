@@ -78,6 +78,10 @@ class InspireHand(HandBackend):
         self._measured: dict[str, np.ndarray | None] = {side: None for side in SIDES}
         self._force: dict[str, list[int] | None] = {side: None for side in SIDES}
         self._side_ready = {side: False for side in SIDES}
+        # 손별 응답 정지 판정, 마지막으로 읽은 ERROR·온도(℃) (상태 보고용)
+        self._side_frozen = {side: False for side in SIDES}
+        self._errors: dict[str, list[int] | None] = {side: None for side in SIDES}
+        self._temperatures: dict[str, list[int] | None] = {side: None for side in SIDES}
         # 목표 거부 경고(비유한 값·준비 전)의 손별 마지막 기록 시각(monotonic)
         self._reject_log_t = {side: 0.0 for side in SIDES}
         # 손 스레드 전용: 손별 마지막 STATUS 원시값 (변화 감지용)
@@ -155,6 +159,29 @@ class InspireHand(HandBackend):
             }
         return snapshot or None
 
+    def forces(self) -> dict[str, list[float]] | None:
+        """측정 손가락 힘 {left/right: [6] g}를 반환한다 (준비된 손 중 힘을 읽은 손만 담고, 없으면 None)."""
+        with self._lock:
+            snapshot = {
+                side: [float(value) for value in self._force[side]]
+                for side in self._addresses
+                if self._side_ready[side] and self._force[side] is not None
+            }
+        return snapshot or None
+
+    def status(self) -> dict:
+        """손별 상태 {left/right: {ready, frozen, errors, temperature}}를 반환한다 (에러·온도는 마지막으로 읽은 값)."""
+        with self._lock:
+            return {
+                side: {
+                    "ready": self._side_ready[side],
+                    "frozen": self._side_frozen[side],
+                    "errors": self._errors[side],
+                    "temperature": self._temperatures[side],
+                }
+                for side in self._addresses
+            }
+
     # ── 스레드 본체 ──────────────────────────────────────────────────────────
 
     def _run_side(self, side: str):
@@ -211,6 +238,9 @@ class InspireHand(HandBackend):
         with self._lock:
             self._target[side] = None
             self._measured[side] = self._angles_to_curl(angle_act)
+            self._errors[side] = errors
+            self._temperatures[side] = temps
+            self._side_frozen[side] = False
             self._side_ready[side] = True
         logger.info(f"손 {side} 준비 완료 (첫 목표 전까지 명령 없음)")
 
@@ -278,6 +308,8 @@ class InspireHand(HandBackend):
                     elapsed = cycle_start - stats_t
                     with self._lock:
                         force = self._force[side]
+                        self._errors[side] = errors
+                        self._temperatures[side] = temps
                     logger.info(
                         f"손 {side}: {stats_cycles / elapsed:.1f} Hz, ANGLE_SET 기록 {stats_writes}회, "
                         f"ANGLE_ACT {angle_act}, 목표 {sent_angles}, FORCE_ACT {force} g, "
@@ -316,6 +348,7 @@ class InspireHand(HandBackend):
         if now_frozen and not frozen:
             with self._lock:
                 self._side_ready[side] = False
+                self._side_frozen[side] = True
             logger.error(
                 f"손 {side} 응답 정지: 실측 각도·힘이 {unchanged_s:.1f}초째 변화 없음, 목표와 차이 {gap} "
                 f"(ANGLE_ACT {angle_act}, 목표 {sent_angles}) — 손 24V 전원 재투입 필요, 준비 해제"
@@ -326,6 +359,7 @@ class InspireHand(HandBackend):
         if recovered:
             with self._lock:
                 self._side_ready[side] = True
+                self._side_frozen[side] = False
             logger.warning(f"손 {side} 측정값 갱신 재개 — 준비 상태로 복귀")
             return False
         return frozen or now_frozen

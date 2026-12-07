@@ -65,6 +65,18 @@ class RobotBackend(JointSource):
     def streaming(self) -> bool:
         """명령 스트림이 열려 있으면 True."""
 
+    @abstractmethod
+    def joint_measurements(self) -> dict[str, dict[str, float]] | None:
+        """최신 관절 측정값 {position/velocity/torque: {관절명: 값(rad, rad/s, Nm)}}을 반환한다 (값이 없거나 오래됐으면 None)."""
+
+    @abstractmethod
+    def ft_sensors(self) -> dict[str, tuple[list[float], list[float]]] | None:
+        """손목 FT 센서 {left/right: (힘[3] N, 토크[3] Nm)}를 반환한다 (값이 없으면 None)."""
+
+    @abstractmethod
+    def status(self) -> dict:
+        """하드웨어 상태 {connected, streaming, power, emo, ready, control_manager, battery}를 반환한다 (블로킹 호출 없이 보관값)."""
+
 
 class HandBackend(ABC):
     """다지 손 구동 인터페이스.
@@ -92,3 +104,11 @@ class HandBackend(ABC):
     @abstractmethod
     def fingers(self) -> dict[str, list[float]] | None:
         """측정 손가락 굽힘 {left/right: [6] 0-1}를 반환한다. 준비 전이면 None."""
+
+    @abstractmethod
+    def forces(self) -> dict[str, list[float]] | None:
+        """측정 손가락 힘 {left/right: [6] g}를 반환한다. 준비 전이면 None."""
+
+    @abstractmethod
+    def status(self) -> dict:
+        """손별 상태 {left/right: {ready, frozen, errors, temperature}}를 반환한다."""

@@ -31,7 +31,7 @@ import yaml
 from scipy.spatial.transform import Rotation as R
 
 from teleop.ik.ik_solver import ArmIkSolver
-from teleop.net.arm_retargeter import ArmRetargeter
+from teleop.vr.arm_retargeter import ArmRetargeter
 from teleop.robot.robot_model import RobotModel
 from teleop.utils import config
 from teleop.utils.transforms import pose_to_se3, se3_to_pose

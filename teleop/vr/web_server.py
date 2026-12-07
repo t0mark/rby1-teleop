@@ -12,7 +12,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from teleop.net.rtc_hub import RtcHub
+from teleop.vr.rtc_hub import RtcHub
 from teleop.utils import config
 
 logger = logging.getLogger("web_server")

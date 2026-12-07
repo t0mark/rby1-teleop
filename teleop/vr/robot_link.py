@@ -1,6 +1,6 @@
 """로봇 링크: vr 서비스의 RtcHub를 robot 서비스와 ROS 2로 잇는다.
 
-조작자 샘플을 팔·머리·손 목표로 리타게팅해 발행하고, robot의 웹 상태·카메라 영상을 허브로 방송한다.
+조작자 샘플을 팔·머리·손 목표로 리타게팅해 발행하고, robot의 모드 상태·카메라 영상을 허브로 중계한다.
 """
 
 import asyncio
@@ -18,7 +18,7 @@ from std_srvs.srv import Trigger
 from teleop_msgs.msg import OperatorPose
 from teleop_msgs.srv import SetMode
 
-from teleop.net.arm_retargeter import ArmRetargeter
+from teleop.vr.arm_retargeter import ArmRetargeter
 from teleop.ros import interfaces
 from teleop.utils import config
 from teleop.utils.inputs import hand_fingers, head_pose
@@ -47,7 +47,7 @@ def camera_screen_corners(camera_info: CameraInfo, distance_m: float) -> list[li
 
 
 class RobotLink:
-    """팔 리타게터·목표 발행자, 명령·모드 서비스 클라이언트, 웹 상태·카메라·팔 상태 구독과 제어 상태를 소유한다."""
+    """팔 리타게터·목표 발행자, 명령·모드 서비스 클라이언트, 로봇 기하·모드·카메라·팔 상태 구독과 제어 상태를 소유한다."""
 
     def __init__(self, node, rtc_hub):
         """node: 발행·구독·서비스 클라이언트를 만들 rclpy 노드. rtc_hub: 연결할 WebRTC 허브."""
@@ -75,13 +75,12 @@ class RobotLink:
         self._control_state = {"mode": "idle", "sync_epoch": -1}
         self._anchor_epoch = -1
 
-        # robot_config의 로봇 기하: 머리 (0, 0)의 카메라 시선 (yaw, pitch)
+        # /robot/geometry의 로봇 기하: 머리 (0, 0)의 카메라 시선 (yaw, pitch)
         self._head_gaze_zero: tuple[float, float] | None = None
 
-        # 통계: 포즈·팔 목표 발행·상태 수신·영상 프레임 수신 횟수와 통계 시작 시각
+        # 통계: 포즈·팔 목표 발행·영상 프레임 수신 횟수와 통계 시작 시각
         self._arm_target_count = 0
         self._pose_count = 0
-        self._state_count = 0
         self._image_count = 0
         self._stats_t = time.monotonic()
 
@@ -103,13 +102,13 @@ class RobotLink:
         }
         self._set_mode_client = node.create_client(SetMode, interfaces.SRV_ROBOT_SET_MODE)
 
-        # 제어 인터페이스 목표 발행자 (팔 link_arm_6 포즈, 머리 관절각, 손가락 각도)
+        # 제어 인터페이스 목표 발행자 (팔 link_arm_6 포즈, 머리 관절 목표(/robot/joint_target), 손가락 각도)
         self._arm_target_publishers = {
             side: node.create_publisher(PoseStamped, interfaces.TOPIC_ARM_TARGET[side], interfaces.STREAM_QOS)
             for side in interfaces.SIDES
         }
-        self._head_target_publisher = node.create_publisher(JointState, interfaces.TOPIC_HEAD_TARGET, interfaces.STREAM_QOS)
-        self._hand_target_publisher = node.create_publisher(JointState, interfaces.TOPIC_HAND_TARGET, interfaces.WEB_STATE_QOS)
+        self._head_target_publisher = node.create_publisher(JointState, interfaces.TOPIC_JOINT_TARGET, interfaces.STREAM_QOS)
+        self._hand_target_publisher = node.create_publisher(JointState, interfaces.TOPIC_HAND_TARGET, interfaces.QUEUED_QOS)
 
         # 제어 인터페이스 상태 구독 (현재 link_arm_6 포즈, 제어 상태)
         for side in interfaces.SIDES:
@@ -119,12 +118,9 @@ class RobotLink:
             )
         node.create_subscription(String, interfaces.TOPIC_CONTROL_STATE, self._on_control_state, interfaces.LATCHED_QOS)
 
-        # 웹 상태·초기 상태·카메라 영상·카메라 내부 파라미터·제어 중 여부 구독
-        node.create_subscription(String, interfaces.TOPIC_WEB_STATE, self._on_web_state, interfaces.WEB_STATE_QOS)
-        node.create_subscription(
-            String, interfaces.TOPIC_WEB_ROBOT_CONFIG, self._on_robot_config, interfaces.LATCHED_QOS,
-        )
-        node.create_subscription(String, interfaces.TOPIC_WEB_MODE_STATUS, self._on_mode_status, interfaces.LATCHED_QOS)
+        # 로봇 기하·모드 상태·카메라 영상·카메라 내부 파라미터·제어 중 여부 구독
+        node.create_subscription(String, interfaces.TOPIC_ROBOT_GEOMETRY, self._on_geometry, interfaces.LATCHED_QOS)
+        node.create_subscription(String, interfaces.TOPIC_MODE_STATUS, self._on_mode_status, interfaces.LATCHED_QOS)
         node.create_subscription(CompressedImage, interfaces.TOPIC_CAMERA_IMAGE, self._on_image, interfaces.STREAM_QOS)
         node.create_subscription(CameraInfo, interfaces.TOPIC_CAMERA_INFO, self._on_camera_info, interfaces.LATCHED_QOS)
         node.create_subscription(Bool, interfaces.TOPIC_ROBOT_ARMED, self._on_armed, interfaces.LATCHED_QOS)
@@ -180,7 +176,7 @@ class RobotLink:
         self._arm_target_count += 1
 
     def _publish_head_target(self, sample: dict, stamp):
-        """조작자 시선(head) 전방의 yaw·pitch에서 기준각을 뺀 머리 목표(head_0, head_1)를 발행한다 (head가 없으면 생략). 반환값 없음."""
+        """조작자 시선(head) 전방의 yaw·pitch에서 기준각을 뺀 머리 관절 목표(head_0, head_1)를 /robot/joint_target으로 발행한다 (head가 없으면 생략). 반환값 없음."""
         pose = head_pose(sample)
         if pose is None or self._head_gaze_zero is None:
             return
@@ -198,11 +194,11 @@ class RobotLink:
         self._head_target_publisher.publish(message)
 
     def _publish_manual_fingers(self, sample: dict, stamp):
-        """수동 조작 샘플의 손가락 굽힘을 손 목표(출처 manual)로 발행한다 (굽힘 입력이 없으면 생략). 반환값 없음."""
+        """수동 조작 샘플의 손가락 굽힘을 손 목표로 발행한다 (굽힘 입력이 없으면 생략). 반환값 없음."""
         fingers = {side: hand_fingers(sample, side) for side in interfaces.SIDES}
         fingers = {side: values for side, values in fingers.items() if values is not None}
         if fingers:
-            self._hand_target_publisher.publish(interfaces.fingers_to_hand_target(fingers, stamp, "manual"))
+            self._hand_target_publisher.publish(interfaces.fingers_to_hand_target(fingers, stamp))
 
     def send_command(self, command: str):
         """제어 명령 서비스를 비동기로 호출한다 (서비스가 없으면 경고). 반환값 없음."""
@@ -257,27 +253,24 @@ class RobotLink:
 
     # ── robot → 허브 (실행기 스레드에서 asyncio 루프로 넘김) ──────────────────
 
-    def _on_web_state(self, message: String):
-        """웹 상태 수신 콜백: 전 클라이언트 방송을 루프에 넘긴다. 반환값 없음."""
-        self._loop.call_soon_threadsafe(self._hub.broadcast_state_text, message.data)
-        self._state_count += 1
-
-    def _on_robot_config(self, message: String):
-        """로봇 메시 구성 수신 콜백: 신규 접속용 초기 상태로 보관한다. 반환값 없음."""
-        robot_config = json.loads(message.data)
-        self._loop.call_soon_threadsafe(setattr, self._hub, "robot_config", robot_config)
-
-        # 리타게팅용 로봇 기하 보관
-        if "head_gaze_zero" in robot_config:
-            self._head_gaze_zero = tuple(robot_config["head_gaze_zero"])
-        else:
-            logger.warning("robot_config에 head_gaze_zero 없음 — 머리 목표 발행 불가")
-        logger.info(f"로봇 메시 구성 수신: 링크 {len(robot_config.get('links', []))}개")
+    def _on_geometry(self, message: String):
+        """로봇 기하 수신 콜백: 리타게팅용 머리 (0, 0)의 카메라 시선을 보관한다. 반환값 없음."""
+        geometry = json.loads(message.data)
+        if "head_gaze_zero" not in geometry:
+            logger.warning("로봇 기하에 head_gaze_zero 없음 — 머리 목표 발행 불가")
+            return
+        self._head_gaze_zero = tuple(geometry["head_gaze_zero"])
+        logger.info(f"로봇 기하 수신: 머리 (0, 0) 시선 {np.round(np.degrees(self._head_gaze_zero), 1)}°")
 
     def _on_mode_status(self, message: String):
-        """모드 상태 수신 콜백: 신규 접속용 초기 상태로 보관한다 (방송은 /web/state로 온다). 반환값 없음."""
-        mode_status = json.loads(message.data)
-        self._loop.call_soon_threadsafe(setattr, self._hub, "mode_status", mode_status)
+        """모드 상태 수신 콜백: 웹 mode_status 메시지로 만들어 신규 접속용으로 보관하고 방송하도록 루프에 넘긴다. 반환값 없음."""
+        mode_status = {"type": "mode_status", **json.loads(message.data)}
+        self._loop.call_soon_threadsafe(self._apply_mode_status, mode_status)
+
+    def _apply_mode_status(self, mode_status: dict):
+        """모드 상태를 신규 접속용으로 보관하고 전 클라이언트에 방송한다 (asyncio 루프에서 실행). 반환값 없음."""
+        self._hub.mode_status = mode_status
+        self._hub.broadcast_state_text(json.dumps(mode_status))
 
     def _on_image(self, message: CompressedImage):
         """영상 프레임 수신 콜백: 전 클라이언트 image 채널 방송을 루프에 넘긴다. 반환값 없음."""
@@ -321,18 +314,16 @@ class RobotLink:
         logger.info(f"robot 제어 상태: {'제어 중' if self._armed else '대기'}")
 
     def _log_stats(self):
-        """상태 로그 타이머: 포즈 발행률·상태 수신률·영상 수신률을 남기고 카운터를 비운다. 반환값 없음."""
+        """상태 로그 타이머: 포즈 발행률·영상 수신률을 남기고 카운터를 비운다. 반환값 없음."""
         now = time.monotonic()
         elapsed = max(now - self._stats_t, 1e-6)
         robot_ready = self._set_mode_client is not None and self._set_mode_client.service_is_ready()
         logger.info(
             f"포즈 발행 {self._pose_count / elapsed:.1f} Hz, 팔 목표 발행 {self._arm_target_count / elapsed:.1f} Hz, "
-            f"상태 수신 {self._state_count / elapsed:.1f} Hz, "
             f"영상 수신 {self._image_count / elapsed:.1f} Hz, robot 서비스 {'연결' if robot_ready else '없음'}, "
             f"제어 {'중' if self._armed else '대기'}"
         )
         self._pose_count = 0
         self._arm_target_count = 0
-        self._state_count = 0
         self._image_count = 0
         self._stats_t = now

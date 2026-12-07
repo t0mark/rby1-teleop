@@ -89,6 +89,17 @@ IK_LM_DAMPING = 1e-3
 # IK QP 솔버 이름(qpsolvers)과 전체 감쇠
 IK_QP_SOLVER = "daqp"
 IK_DAMPING = 1e-6
+# IK 자세 유지 비용(1/rad): 팔당 7관절의 여유 자유도가 떠돌지 않게 ready 자세 쪽으로 약하게 당긴다
+IK_POSTURE_COST = 1e-3
+# IK 관절 목표 비용(1/rad): 관절 목표로 제어하는 관절(토르소·관절 모드 팔·목표가 끊긴 팔 유지)을 목표 각도로 당긴다
+IK_JOINT_TARGET_COST = 10.0
+# IK 자기 충돌 회피: 충돌 쌍 최소 거리(m)와 barrier 게인 (ready 자세에서 이 거리보다 가까운 쌍은 검사에서 제외)
+IK_COLLISION_MIN_DISTANCE_M = 0.03
+IK_COLLISION_BARRIER_GAIN = 1.0
+# IK 자기 충돌 회피: 매 주기 QP 제약으로 거는 최근접 검사 쌍 수 (전체 쌍 거리는 모두 계산하고 가까운 쌍만 제약)
+IK_COLLISION_ACTIVE_PAIRS = 6
+# 손 충돌 캡슐 (Inspire 손 URDF에 충돌 형상이 없어 대신 쓴다): ee 프레임 기준 중심(m)·반지름(m)·원통 길이(m, ee z축 방향)
+HAND_COLLISION_CAPSULE = {"center": (-0.025, 0.0, -0.09), "radius": 0.05, "length": 0.10}
 # IK 관절 한계 복원 게인 (0-1, 한계 밖에서 안으로 돌아오는 속도 비율)
 IK_CONFIG_LIMIT_GAIN = 0.5
 
@@ -102,20 +113,6 @@ IK_MAX_DT_FACTOR = 2.0
 # IK 입력 거부·솔브 실패 경고를 모아서 남기는 주기(초)
 IK_WARN_INTERVAL_S = 1.0
 
-# 안전 관절 한계 {관절명: (하한, 상한) rad}: URDF 한계와 교집합으로 IK에 적용한다
-SAFETY_JOINT_LIMITS = {
-    "right_arm_0": (-3.142, 1.047),
-    "left_arm_0": (-3.142, 1.047),
-    "right_arm_2": (-1.571, 1.571),
-    "left_arm_2": (-1.571, 1.571),
-    "right_arm_3": (-2.6, -0.5),
-    "left_arm_3": (-2.6, -0.5),
-    "right_arm_4": (-1.571, 1.571),
-    "left_arm_4": (-1.571, 1.571),
-    "right_arm_5": (-1.396, 1.396),
-    "left_arm_5": (-1.396, 1.396),
-}
-
 # 사람→로봇 팔 이동량 배율 (1.0 = 사람 1 m 이동 시 로봇 1 m 이동)
 ARM_SCALE = 1.0
 
@@ -124,7 +121,7 @@ DIRECT_LINK_SERVER_IP = "10.42.0.1"
 
 # 실로봇 gRPC 주소 (로봇 내장 PC의 mDNS 호스트명)
 ROBOT_ADDRESS = "rby1.local:50051"
-# 상태 구독·시각화 방송 주기(Hz)
+# 로봇 상태 구독·관절 측정값 발행(robot)·시각화 방송(vr) 주기(Hz)
 ROBOT_STATE_RATE_HZ = 30.0
 # 상태 구독 신선도 한계(초): 마지막 수신 후 이 시간이 지나면 측정값 무효
 ROBOT_STATE_STALE_S = 0.5
@@ -154,15 +151,24 @@ IMPEDANCE_GAINS = {
     },
 }
 
-# 팔·머리 제어 목표 필터 시간 상수(초): 매 제어 주기 α = 1 − exp(−dt/τ)만큼 최신 목표를 따라간다 (0이면 필터 없음)
+# 제어 목표 필터 시간 상수(초): 매 제어 주기 α = 1 − exp(−dt/τ)만큼 최신 목표를 따라간다 (0이면 필터 없음)
+#   팔 Cartesian 목표, 머리 관절 목표, 토르소·팔 관절 목표
 ARM_TARGET_FILTER_TAU_S = 0.05
 HEAD_TARGET_FILTER_TAU_S = 0.1
+JOINT_TARGET_FILTER_TAU_S = 0.05
+# 목표 타임스탬프: header.stamp가 현재 시각보다 이 시간(초) 넘게 미래면 거부 (보내는 PC와 시계 동기화 전제)
+TARGET_STAMP_FUTURE_TOLERANCE_S = 0.1
+# 거부한 목표(타임스탬프·형식·비활성 모드)의 경고 최소 간격(초)
+TARGET_REJECT_LOG_INTERVAL_S = 2.0
+# 로봇 하드웨어 상태(/robot/status) 발행 주기(Hz)와 제어 진단(/robot/control_diagnostics) 발행 주기(Hz)
+ROBOT_STATUS_RATE_HZ = 1.0
+CONTROL_DIAGNOSTICS_RATE_HZ = 10.0
 
-# 업링크 두절 해제 시간(초): VR 입력이 이 시간 이상 끊기면 제어를 해제한다
+# 입력 두절 해제 시간(초): 팔·토르소·머리 목표가 모두 이 시간 이상 끊기면 제어를 해제한다
 CONTROL_INPUT_TIMEOUT_S = 3.0
 # 추적 오차 한계(rad): 명령-측정 차이가 넘으면 명령·IK 상태를 측정 자세로 재동기화한다
 CONTROL_MAX_TRACKING_ERR = 0.5
-# 팔 목표 도달 범위 여유(m): 손목 중심을 어깨 기준 도달 거리 범위보다 이만큼 안쪽으로 제한한다
+# 팔 목표 도달 범위 여유(m): 손목 중심을 (현재 토르소 자세의) 어깨 기준 도달 거리 범위보다 이만큼 안쪽으로 제한한다
 ARM_REACH_MARGIN_M = 0.02
 # 토르소 명령 속도 상한 = URDF 속도 한계 × 이 비율
 CONTROL_BODY_VEL_FRACTION = 0.15
@@ -190,6 +196,8 @@ HAND_RECONNECT_S = 1.0
 HAND_RECONNECT_MAX_S = 10.0
 # 손 상태 로그 주기(초)
 HAND_STATS_INTERVAL_S = 5.0
+# hand 서비스: 손 상태(/hand/status) 발행 주기(Hz)
+HAND_STATUS_RATE_HZ = 1.0
 # 목표 거부(유한하지 않은 값·준비 전)와 구동 루프 처리 오류 경고의 손별 최소 간격(초)
 HAND_REJECT_LOG_INTERVAL_S = 5.0
 
@@ -198,7 +206,7 @@ HAND_REJECT_LOG_INTERVAL_S = 5.0
 HAND_FROZEN_S = 3.0
 HAND_FROZEN_MIN_GAP = 50
 
-# robot 서비스: 손 목표(/robot/hand_target) 수신이 이 시간(초)을 넘은 출처는 무시 (glove → manual 우선순위로 선택)
+# robot 서비스: 손 목표(/robot/hand_target) 수신이 이 시간(초)을 넘은 손은 무시 (마지막 목표 유지)
 HAND_TARGET_STALE_S = 0.5
 
 # hand 서비스: 손가락 측정값 발행 주기(Hz)
@@ -207,7 +215,7 @@ HAND_STATE_RATE_HZ = 30.0
 HAND_STATE_STALE_S = 0.5
 # ROS 링크(서비스 간 토픽 송수신) 상태 로그 주기(초)
 ROS_STATS_INTERVAL_S = 5.0
-# ROS 노드 시작 전 Fast DDS 프로필의 UDP 화이트리스트 주소가 호스트에 생길 때까지 기다리는 최대 시간(초)과 확인 간격(초)
+# ROS 노드 시작 전 Fast DDS 프로필의 UDP 화이트리스트 주소·인터페이스가 호스트에 준비될 때까지 기다리는 최대 시간(초)과 확인 간격(초)
 DDS_INTERFACE_WAIT_S = 120.0
 DDS_INTERFACE_POLL_S = 1.0
 

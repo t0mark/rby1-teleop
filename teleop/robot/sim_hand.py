@@ -104,6 +104,19 @@ class SimHand(HandBackend):
             self._advance()
             return {side: self._measured[side].tolist() for side in ("left", "right")}
 
+    def forces(self) -> dict[str, list[float]] | None:
+        """시뮬 손가락 힘 {left/right: [6] 0 g}를 반환한다 (준비 전이면 None)."""
+        if not self._ready:
+            return None
+        return {side: [0.0] * FINGER_COUNT for side in ("left", "right")}
+
+    def status(self) -> dict:
+        """시뮬 손 상태 {left/right: {ready, frozen=False, errors=0, temperature=None}}를 반환한다."""
+        return {
+            side: {"ready": self._ready, "frozen": False, "errors": [0] * FINGER_COUNT, "temperature": None}
+            for side in ("left", "right")
+        }
+
     def _advance(self):
         """마지막 갱신 이후 경과 시간만큼 측정값을 목표 쪽으로 1차 지연 진행시킨다 (락 보유 상태에서 호출)."""
         # 경과 시간에 따른 1차 지연 계수

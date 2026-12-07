@@ -1,10 +1,11 @@
-"""hand 서비스 엔트리포인트: /hand/mode로 받은 모드(dev: 시뮬 손, deploy: Inspire 손)의 손을 구동하고 측정값을 발행한다.
+"""hand 서비스 엔트리포인트: /hand/mode로 받은 모드(dev: 시뮬 손, deploy: Inspire 손)의 손을 구동하고 측정값·상태를 발행한다.
 
 사용법 (컨테이너 내부):
     python -m teleop.hand_main
 """
 
 import asyncio
+import json
 import logging
 import signal
 import threading
@@ -33,8 +34,9 @@ class HandService:
         self._mode: str | None = None
         self._hand = None
 
-        # 측정값 발행자 (start에서 생성)
+        # 측정값·상태 발행자 (start에서 생성)
         self._state_publisher = None
+        self._status_publisher = None
 
         # 통계: 목표 수신·측정 발행 횟수와 통계 시작 시각
         self._command_count = 0
@@ -51,9 +53,11 @@ class HandService:
         self._state_publisher = self._node.create_publisher(
             JointState, interfaces.TOPIC_HAND_JOINT_STATES, interfaces.STREAM_QOS,
         )
+        self._status_publisher = self._node.create_publisher(String, interfaces.TOPIC_HAND_STATUS, interfaces.LATCHED_QOS)
 
-        # 측정 발행·상태 로그 타이머
+        # 측정 발행·손 상태 발행·상태 로그 타이머
         self._node.create_timer(1.0 / config.HAND_STATE_RATE_HZ, self._publish_state)
+        self._node.create_timer(1.0 / config.HAND_STATUS_RATE_HZ, self._publish_status)
         self._node.create_timer(config.ROS_STATS_INTERVAL_S, self._log_stats)
         logger.info(f"hand 서비스 시작: 측정 발행 {config.HAND_STATE_RATE_HZ:.0f} Hz, /hand/mode 대기")
 
@@ -112,16 +116,24 @@ class HandService:
         self._command_count += 1
 
     def _publish_state(self):
-        """측정 발행 타이머: 준비된 손의 측정 굽힘을 발행한다 (측정값이 없으면 건너뜀). 반환값 없음."""
+        """측정 발행 타이머: 준비된 손의 측정 굽힘(position)·힘(effort, g)을 발행한다 (측정값이 없으면 건너뜀). 반환값 없음."""
         with self._lock:
             fingers = self._hand.fingers() if self._hand is not None else None
+            forces = self._hand.forces() if self._hand is not None else None
         if fingers is None:
             return
 
-        # 측정 굽힘 발행과 카운트
+        # 측정 굽힘·힘 발행과 카운트
         stamp = self._node.get_clock().now().to_msg()
-        self._state_publisher.publish(interfaces.fingers_to_joint_state(fingers, stamp))
+        self._state_publisher.publish(interfaces.fingers_to_joint_state(fingers, stamp, forces=forces or {}))
         self._state_count += 1
+
+    def _publish_status(self):
+        """손 상태 발행 타이머: 모드와 손별 상태 {ready, frozen, errors, temperature}를 발행한다. 반환값 없음."""
+        with self._lock:
+            hands = self._hand.status() if self._hand is not None else {}
+            mode = self._mode
+        self._status_publisher.publish(String(data=json.dumps({"mode": mode, "hands": hands})))
 
     def _log_stats(self):
         """상태 로그 타이머: 모드·목표 수신률·측정 발행률을 남기고 카운터를 비운다. 반환값 없음."""

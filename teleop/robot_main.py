@@ -12,11 +12,10 @@ import signal
 
 from teleop.camera.image_publisher import ImagePublisher
 from teleop.ik.ik_solver import ArmIkSolver
-from teleop.net.operator_link import OperatorLink
+from teleop.robot.operator_link import OperatorLink
 from teleop.robot.remote_hand import RemoteHand
 from teleop.robot.robot_controller import RobotController
 from teleop.robot.robot_model import RobotModel
-from teleop.robot.robot_state_broadcaster import RobotStateBroadcaster
 from teleop.ros.node_runner import RosNodeRunner
 from teleop.utils import config
 from teleop.utils.log import setup_logging
@@ -25,7 +24,7 @@ logger = logging.getLogger("robot_main")
 
 
 class ModeManager:
-    """dev/deploy 부품 3종(로봇·손·카메라)과 종속 서비스 3종(제어기·상태 방송·영상 발행)을 소유하고 런타임 전환을 수행한다.
+    """dev/deploy 부품 3종(로봇·손·카메라)과 종속 서비스 2종(제어기·영상 발행)을 소유하고 런타임 전환을 수행한다.
 
     제어 중에는 전환을 거부하고, 새 부품 준비에 실패하면 현재 모드를 유지한다.
     """
@@ -43,7 +42,6 @@ class ModeManager:
         self._backend = None
         self._hand = None
         self._camera = None
-        self._state_broadcaster = None
         self._controller = None
         self._image_publisher = None
 
@@ -80,7 +78,7 @@ class ModeManager:
         error = await self._activate(mode, parts)
         if error is not None:
             raise SystemExit(f"{mode} 모드 기동 실패: {error}")
-        await self._broadcast_status(True, f"{mode} 모드로 기동")
+        self._publish_status(True, f"{mode} 모드로 기동")
 
     async def stop(self):
         """진행 중인 전환을 기다린 뒤 서비스·부품을 모두 정리한다 (서버 종료 경로). 반환값 없음."""
@@ -102,7 +100,7 @@ class ModeManager:
         """웹 요청으로 모드를 전환한다. 실패하면 현재 모드를 유지하고 오류를 방송한다. 반환값 없음."""
         # 요청 검사: 모드 이름·종료 중·전환 중·같은 모드
         if mode not in ("dev", "deploy"):
-            await self._broadcast_status(False, f"알 수 없는 모드: {mode!r}")
+            self._publish_status(False, f"알 수 없는 모드: {mode!r}")
             return
         if self._stopping:
             logger.warning(f"서버 종료 중이라 전환 요청 무시: {mode}")
@@ -111,11 +109,11 @@ class ModeManager:
             logger.warning(f"전환 진행 중이라 무시: {mode}")
             return
         if mode == self._mode:
-            await self._broadcast_status(True, f"이미 {mode} 모드")
+            self._publish_status(True, f"이미 {mode} 모드")
             return
         # 제어 중이면 전환 거부
         if self.is_armed():
-            await self._broadcast_status(False, "제어 중에는 전환 불가 — VR을 종료해 제어를 해제한 뒤 다시 시도")
+            self._publish_status(False, "제어 중에는 전환 불가 — VR을 종료해 제어를 해제한 뒤 다시 시도")
             return
 
         # 전환 진행 표시 후 절차 수행
@@ -123,13 +121,13 @@ class ModeManager:
         self._switch_task = asyncio.current_task()
         try:
             logger.warning(f"모드 전환 시작: {self._mode} → {mode}")
-            await self._broadcast_status(True, f"{mode} 모드로 전환 중…", switching=True)
+            self._publish_status(True, f"{mode} 모드로 전환 중…", switching=True)
 
             # 1) 새 부품 준비 (실패하면 현재 모드 유지)
             parts, error = await self._build_parts(mode)
             if parts is None:
                 logger.error(f"모드 전환 실패 ({mode}): {error}")
-                await self._broadcast_status(False, f"{mode} 전환 실패: {error} — {self._mode} 모드 유지")
+                self._publish_status(False, f"{mode} 전환 실패: {error} — {self._mode} 모드 유지")
                 return
 
             # 2) 준비 중 제어 시작·서버 종료가 생겼으면 새 부품을 정리하고 전환 취소
@@ -137,7 +135,7 @@ class ModeManager:
                 reason = "서버 종료 중" if self._stopping else "준비 중 제어가 시작됨"
                 logger.warning(f"모드 전환 취소 ({mode}): {reason} — 새 부품 정리")
                 await asyncio.get_running_loop().run_in_executor(None, self._release_parts, parts)
-                await self._broadcast_status(False, f"{mode} 전환 취소: {reason} — {self._mode} 모드 유지")
+                self._publish_status(False, f"{mode} 전환 취소: {reason} — {self._mode} 모드 유지")
                 return
 
             # 3) 기존 서비스·부품 해제 후 새 부품 배선·기동
@@ -145,13 +143,13 @@ class ModeManager:
             error = await self._activate(mode, parts)
             if error is not None:
                 logger.error(f"모드 전환 실패 ({mode}): {error} — 기동 중인 모드 없음")
-                await self._broadcast_status(False, f"{mode} 전환 실패: {error} — 기동 중인 모드 없음")
+                self._publish_status(False, f"{mode} 전환 실패: {error} — 기동 중인 모드 없음")
                 return
             logger.warning(f"모드 전환 완료: {mode}")
-            await self._broadcast_status(True, f"{mode} 모드로 전환 완료")
+            self._publish_status(True, f"{mode} 모드로 전환 완료")
         except Exception as e:
             logger.exception(f"모드 전환 중 예외 ({mode})")
-            await self._broadcast_status(False, f"{mode} 전환 실패: {type(e).__name__}: {e}")
+            self._publish_status(False, f"{mode} 전환 실패: {type(e).__name__}: {e}")
         finally:
             self._switching = False
             self._switch_task = None
@@ -269,15 +267,9 @@ class ModeManager:
         """종속 서비스를 만들고, 모두 성공하면 부품·서비스·모드를 보관한다 (기동은 하지 않는다). 반환값 없음."""
         backend, hand, camera = parts
 
-        # 종속 서비스 생성: 제어기 → 상태 방송 → 영상 발행(카메라 있을 때만)
+        # 종속 서비스 생성: 제어기 → 영상 발행(카메라 있을 때만)
         controller = RobotController(
             self._hub, self._robot_model, self._solver, backend, hand,
-        )
-        state_broadcaster = RobotStateBroadcaster(
-            self._hub, self._robot_model, backend,
-            hand_source=controller,
-            control_source=controller,
-            source_name="sim" if mode == "dev" else "robot",
         )
         image_publisher = (
             ImagePublisher(camera, self._ros_node)
@@ -287,7 +279,6 @@ class ModeManager:
         # 생성이 모두 성공한 뒤 부품·서비스·모드 보관
         self._backend, self._hand, self._camera = parts
         self._controller = controller
-        self._state_broadcaster = state_broadcaster
         self._image_publisher = image_publisher
         self._mode = mode
 
@@ -298,18 +289,16 @@ class ModeManager:
         if stale_command is not None:
             logger.warning(f"모드 기동 전 래치된 명령 폐기: {stale_command}")
 
-        # 상태 방송 → 제어기 → 영상 발행 순으로 기동
-        self._state_broadcaster.start()
+        # 제어기 → 영상 발행 순으로 기동
         self._controller.start()
         if self._image_publisher is not None:
             self._image_publisher.start()
 
     async def _teardown(self):
         """종속 서비스를 멈추고 부품을 해제한다 (없으면 무시, 단계별 실패는 로그만 남김). 반환값 없음."""
-        # 서비스 정지: 제어기 → 상태 방송 → 영상 발행
+        # 서비스 정지: 제어기 → 영상 발행
         services = (
             ("제어기", self._controller),
-            ("상태 방송", self._state_broadcaster),
             ("영상 발행", self._image_publisher),
         )
         for service_name, service in services:
@@ -320,7 +309,6 @@ class ModeManager:
             except Exception:
                 logger.exception(f"{service_name} 정지 실패")
         self._controller = None
-        self._state_broadcaster = None
         self._image_publisher = None
 
         # 부품·모드 보관 해제 후 executor에서 부품 해제
@@ -332,20 +320,14 @@ class ModeManager:
         await asyncio.get_running_loop().run_in_executor(None, self._release_parts, parts)
         logger.info("모드 부품 해제 완료")
 
-    async def _broadcast_status(self, ok: bool, message: str, switching: bool = False):
-        """모드 상태를 보관(신규 접속용)하고 전 클라이언트에 방송한다. 반환값 없음."""
-        # 상태 메시지 구성
-        status = {
-            "type": "mode_status",
+    def _publish_status(self, ok: bool, message: str, switching: bool = False):
+        """모드 상태를 /robot/mode_status로 발행한다. 반환값 없음."""
+        self._hub.publish_mode_status({
             "mode": self._mode,
             "switching": switching,
             "ok": ok,
             "message": message,
-        }
-
-        # 신규 접속용 보관 후 방송
-        self._hub.mode_status = status
-        await self._hub.broadcast_state(status)
+        })
 
 
 def request_shutdown(shutdown_event: asyncio.Event, received_signal: signal.Signals):
@@ -404,6 +386,10 @@ async def run():
     # 기동 후 종료 시그널 대기, 종료·실패 시 정리
     try:
         operator_link.start()
+        operator_link.publish_geometry({
+            "flange_to_tcp": {side: transform.tolist() for side, transform in robot_model.flange_to_tcp().items()},
+            "head_gaze_zero": list(robot_model.head_gaze_zero()),
+        })
         ros_runner.start()
         await mode_manager.start(config.TELEOP_MODE)
         logger.info("robot 서비스 기동 완료 — 종료 시그널 대기")

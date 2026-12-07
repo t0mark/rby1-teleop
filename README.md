@@ -55,7 +55,7 @@ deploy로 처음 기동할 때 로봇 연결에 실패하면 robot 서비스는 
 
 | 서비스 (컨테이너) | 이미지 | 하는 일 | 장치 |
 |---|---|---|---|
-| `vr` (`airlab_hw_vr`) | operator | HTTPS·WebRTC 접속, **팔 리타게팅·머리 시선** → 팔·머리 목표, 웹 시각화 상태 중계 | 없음 |
+| `vr` (`airlab_hw_vr`) | operator | HTTPS·WebRTC 접속, **팔 리타게팅·머리 시선** → 팔·머리 목표, 로봇 상태 시각화(FK·WebXR 변환) | 없음 |
 | `glove` (`airlab_hw_glove`) | operator | Manus raw skeleton → 손 키포인트 21개 → **손 리타게팅(DexPilot)** → 손 목표 | Manus 동글 (USB) |
 | `robot` (`airlab_hw_robot`) | robot | 로봇 단위 목표 수신 → IK, 100Hz 제어, 모드 전환, 카메라 영상 발행(D455 JPEG) | D455 (USB·V4L) |
 | `hand` (`airlab_hw_hand`) | robot | Inspire 손 또는 시뮬 손 구동, 측정값 발행 | 없음 (Modbus TCP) |
@@ -71,24 +71,32 @@ deploy로 처음 기동할 때 로봇 연결에 실패하면 robot 서비스는 
 
 **robot 제어 인터페이스**
 
+목표 토픽(`arm_target`·`joint_target`·`hand_target`)은 `header.stamp`가 필수다. stamp가 0이거나, 현재보다 `TARGET_STAMP_FUTURE_TOLERANCE_S`(0.1초) 넘게 미래이거나, 이미 신선도 한계(팔·관절 `POSE_STALE_S` 0.5초, 손 `HAND_TARGET_STALE_S` 0.5초)를 넘은 목표는 거부한다. 신선도는 stamp 기준이므로 보내는 PC와 시계를 동기화해야 한다.
+
 | 이름 | 타입 | 방향 | 단위·내용 |
 |---|---|---|---|
-| `/robot/{left,right}/arm_target` | `geometry_msgs/PoseStamped` | → robot | `base` 기준 `link_{side}_arm_6` 포즈 (rby1-sdk Cartesian 목표와 같은 의미). 0.5초 넘게 끊긴 팔은 현재 자세 유지, 3초 끊기면 제어 해제 |
-| `/robot/head_target` | `sensor_msgs/JointState` | → robot | `head_0`, `head_1` 각도(rad) |
-| `/robot/hand_target` | `sensor_msgs/JointState` | → robot | 손가락 `{side}_{little,ring,middle,index,thumb_bend,thumb_rotate}`, Inspire 각도 0~1000(1000 = 펼침, Inspire `Setangle` 단위). `frame_id` = 출처(`glove` 우선, 없으면 `manual`) |
+| `/robot/{left,right}/arm_target` | `geometry_msgs/PoseStamped` | → robot | `base` 기준 `link_{side}_arm_6` 포즈 (rby1-sdk Cartesian 목표와 같은 의미). cartesian 모드 팔만 쓴다. stamp가 0.5초 지난 팔은 현재 자세 유지 |
+| `/robot/joint_target` | `sensor_msgs/JointState` | → robot | 관절 목표(rad): `torso_0~5`, `head_0·1`, joint 모드 팔의 `{side}_arm_0~6`. 일부 관절만 보내도 된다. 목표가 없는 관절은 현재 자세 유지 |
+| `/robot/{left,right}/set_control_mode` | `teleop_msgs/SetMode` | → robot | 팔 제어 모드 `cartesian`(기본)·`joint` 전환. 다른 모드의 목표는 무시한다(진단에 횟수 표시) |
+| `/robot/hand_target` | `sensor_msgs/JointState` | → robot | 손가락 `{side}_{little,ring,middle,index,thumb_bend,thumb_rotate}`, Inspire 각도 0~1000(1000 = 펼침, Inspire `Setangle` 단위). robot은 출처를 구분하지 않고 손별 최신 값을 쓴다. 여러 입력(glove·vision·dev 수동 조작)이 동시에 보내지 않게 하는 것은 입력 쪽 책임이다 |
 | `/robot/{left,right}/arm_state` | `geometry_msgs/PoseStamped` | robot → | 현재 `link_{side}_arm_6` 포즈(IK 상태) |
-| `/robot/control_state` | `std_msgs/String` (JSON, 마지막 값 유지) | robot → | `{mode: idle/returning/following, sync_epoch}`. `sync_epoch`가 바뀌면 상대 매핑 앵커를 다시 잡는다 |
+| `/robot/control_state` | `std_msgs/String` (JSON, 마지막 값 유지) | robot → | `{mode: idle/returning/following, sync_epoch, arm_modes, disarm_reason}`. `sync_epoch`가 바뀌면 상대 매핑 앵커를 다시 잡는다 |
 | `/robot/start` `/robot/ready` `/robot/stop` `/robot/home` | `std_srvs/Trigger` | → robot | 제어 명령 (우선순위 래치: stop > home > start·ready) |
-| `/robot/set_mode` | `teleop_msgs/SetMode` | → robot | dev·deploy 전환 요청 (결과는 `/web/mode_status`) |
-| `/robot/joint_states` | `sensor_msgs/JointState` | robot → | 몸 관절 측정값 (30Hz) |
+| `/robot/set_mode` | `teleop_msgs/SetMode` | → robot | dev·deploy 전환 요청 (결과는 `/robot/mode_status`) |
+| `/robot/joint_states` | `sensor_msgs/JointState` | robot → | 몸 관절 측정값: 위치(rad)·속도(rad/s)·토크(effort, Nm) (30Hz) |
+| `/robot/{left,right}/ft_sensor` | `geometry_msgs/WrenchStamped` | robot → | 손목 FT 센서 힘(N)·토크(Nm), frame `FT_sensor_{L,R}` (30Hz) |
 | `/robot/joint_commands` | `sensor_msgs/JointState` | robot → | 몸 관절 명령 (제어 중 100Hz) |
 | `/robot/armed` | `std_msgs/Bool` (마지막 값 유지) | robot → | 제어 중 여부 |
+| `/robot/status` | `std_msgs/String` (JSON, 마지막 값 유지) | robot → | 하드웨어 상태 `{connected, streaming, power, emo_pressed, ready, control_manager, battery}` (1Hz) |
+| `/robot/control_diagnostics` | `std_msgs/String` (JSON) | robot → | 제어 진단: 모드·팔 제어 모드, 목표 수신 여부, 도달 범위·속도 클램프·무시한 목표 횟수(통계 구간 누적), 한계에 붙은 관절, 최근접 충돌 쌍과 거리 (10Hz) |
 | `/operator/pose` | `teleop_msgs/OperatorPose` | vr → | 사람 입력 원본(기록용): 머리·양 손목 포즈(로봇 base 좌표, m), 클러치, 몸 관절 포즈 |
 | `/operator/hand_keypoints/{left,right}` | `teleop_msgs/HandKeypoints` | glove → | 사람 입력 원본(기록용): 손별 키포인트 21개 (MediaPipe 순서) |
 | `/hand/mode` | `std_msgs/String` (마지막 값 유지) | robot → hand | dev·deploy |
 | `/hand/command` | `sensor_msgs/JointState` | robot → hand | 손가락 목표 12개 (`{side}_{손가락}`, 0=펼침 1=굽힘) |
-| `/hand/joint_states` | `sensor_msgs/JointState` | hand → robot | 손가락 측정 12개 |
-| `/web/state` `/web/robot_config` `/web/mode_status` | `std_msgs/String` (JSON) | robot → vr | 웹 시각화 전용 (robot_state·로봇 메시 구성·모드 상태). robot_config에는 입력 쪽 변환용 `flange_to_tcp`(link_arm_6 → 손 TCP 4x4)·`head_gaze_zero`(머리 0,0의 카메라 시선 yaw·pitch)도 실린다 |
+| `/hand/joint_states` | `sensor_msgs/JointState` | hand → robot | 손가락 측정 12개 (position 0~1 굽힘, effort 손가락 힘 g) |
+| `/hand/status` | `std_msgs/String` (JSON, 마지막 값 유지) | hand → | `{mode, hands: {side: {ready, frozen, errors, temperature}}}` (1Hz) |
+| `/robot/mode_status` | `std_msgs/String` (JSON, 마지막 값 유지) | robot → | `{mode, switching, ok, message}` 현재 모드와 전환 결과 |
+| `/robot/geometry` | `std_msgs/String` (JSON, 마지막 값 유지) | robot → | 입력 쪽 변환용 로봇 기하: `flange_to_tcp`(손별 link_arm_6 → 손 TCP 4x4), `head_gaze_zero`(머리 0,0의 카메라 시선 yaw·pitch rad) |
 | `/camera/color/image_raw/compressed` | `sensor_msgs/CompressedImage` | robot → | D455 컬러 영상 JPEG (최대 30Hz) |
 | `/camera/color/camera_info` | `sensor_msgs/CameraInfo` (마지막 값 유지) | robot → | 컬러 카메라 내부 파라미터 (모드 전환 시 갱신) |
 
@@ -100,16 +108,16 @@ DDS 탐색 범위는 기본 localhost다(`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOS
 [Quest 브라우저]            [vr]                                          [robot]
  컨트롤러·body·head ─ WebRTC ─▶ RtcHub ─▶ RobotLink                         OperatorLink (목표 + 명령 래치)
                       (≤60Hz)  (포즈 소유권)  ├ ArmRetargeter(클러치 델타) ── /robot/*/arm_target ──▶ │
-                                             ├ 시선 → 머리 관절각 ──── /robot/head_target ──▶ │
+                                             ├ 시선 → 머리 관절각 ──── /robot/joint_target ─▶ │
                                              └ 명령 서비스 ─────────────────────────────────▶ │
  Manus 장갑 ─▶ [glove] ManusGlove → FingerRetarget(DexPilot) ── /robot/hand_target ──────▶ │
                                                                                          ▼
                                                                          RobotController (100Hz)
                                                      ◀── /robot/*/arm_state, control_state ──┤
-                                                                          ├ link_arm_6 목표 → 손 TCP → ArmIkSolver (12관절, arm_6 고정)
+                                                                          ├ link_arm_6·관절 목표 → ArmIkSolver (토르소 6 + 양팔 14, 자기 충돌 회피)
                                                                           ├ 속도·위치 클램프 → 로봇 백엔드 (임피던스 명령)
                                                                           └ RemoteHand ── /hand/command ──▶ [hand] Inspire 각도 명령
- 로봇 모델 표시 ◀─ WebRTC ─ RtcHub ◀── /web/state (30Hz) ── RobotStateBroadcaster
+ 로봇 모델 표시 ◀─ WebRTC ─ RtcHub ◀ RobotVisualizer(FK·WebXR) ◀── /robot/joint_states (30Hz), /hand/joint_states ── robot·hand
  카메라 스크린 표시 ◀─ WebRTC ─ RtcHub ◀── /camera/color/... ── ImagePublisher ◀ D455 (JPEG)
 ```
 
@@ -120,22 +128,23 @@ DDS 탐색 범위는 기본 localhost다(`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOS
 ```
 vr-teleop/
 ├── teleop/                      # Python 서비스 4개 (python -m teleop.<서비스>_main)
-│   ├── vr_main.py               # vr 서비스: RtcHub + HTTPS 서버 + RobotLink
+│   ├── vr_main.py               # vr 서비스: RtcHub + HTTPS 서버 + RobotLink + RobotVisualizer
 │   ├── glove_main.py            # glove 서비스: Manus 장갑 → 손 키포인트 발행
 │   ├── robot_main.py            # robot 서비스: 제어 스택 조립, ModeManager (dev/deploy 부품 소유·런타임 전환)
 │   ├── hand_main.py             # hand 서비스: /hand/mode에 따라 시뮬·Inspire 손 구동, 측정값 발행
 │   ├── robot/
 │   │   ├── robot_controller.py  # 100Hz 고정 주기 제어 루프: 명령 처리, 목표 필터, IK 호출, 안전 클램프, 전송 스레드
-│   │   ├── robot_model.py       # URDF 로드 (그리퍼 → Inspire 손 교체), IK용 축소 모델(양팔 12 DOF, arm_6 고정), FK
-│   │   ├── robot_state_broadcaster.py  # 링크 포즈·관절·손가락을 robot_state로 방송
+│   │   ├── robot_model.py       # URDF 로드 (그리퍼 → Inspire 손 교체), IK용 축소 모델(토르소 6 + 양팔 14 DOF), FK
 │   │   ├── robot_interface.py   # 로봇·손 백엔드 추상 인터페이스
 │   │   ├── rby1_robot.py        # 실로봇 백엔드 (rby1-sdk gRPC)
 │   │   ├── sim_robot.py         # 시뮬 로봇 백엔드 (dev)
 │   │   ├── inspire_hand.py      # Inspire 손 백엔드 (Modbus TCP, 손마다 스레드 1개, hand 서비스)
 │   │   ├── sim_hand.py          # 시뮬 손 백엔드 (dev, hand 서비스)
-│   │   └── remote_hand.py       # robot 쪽 손 프록시 (/hand/mode·/hand/command 발행, /hand/joint_states 수신)
+│   │   ├── remote_hand.py       # robot 쪽 손 프록시 (/hand/mode·/hand/command 발행, /hand/joint_states 수신)
+│   │   └── operator_link.py     # 제어 인터페이스 ROS 창구 (목표 수신·명령 래치·로봇 상태·기하·모드 발행)
 │   ├── ik/
-│   │   └── ik_solver.py         # 양팔 IK: Pink 미분 IK (QP, 관절 위치·속도 한계는 제약으로 처리, robot 서비스)
+│   │   ├── ik_solver.py         # 토르소·양팔 IK: Pink 미분 IK (QP, 관절 위치·속도 한계·자기 충돌은 제약으로 처리, robot 서비스)
+│   │   └── collision_model.py   # 자기 충돌 모델: URDF 캡슐 + 손 캡슐, 검사 쌍(팔↔팔, 팔↔토르소)
 │   ├── glove/
 │   │   ├── manus_glove.py       # Manus SDK 접속·자동 페어링, raw skeleton → 손 키포인트 21개
 │   │   ├── hand_retargeter.py   # 손 리타게팅: dex-retargeting DexPilot → Inspire 굽힘 6값
@@ -145,11 +154,12 @@ vr-teleop/
 │   │   ├── d455_camera.py       # D455 캡처 (color, depth 사용 시 프리셋·후처리 필터·color 정렬)
 │   │   ├── synthetic_camera.py  # 합성 카메라 (dev)
 │   │   └── image_publisher.py   # 컬러 프레임 → JPEG → /camera/color/image_raw/compressed·camera_info 발행
-│   ├── net/
-│   │   ├── rtc_hub.py           # WebRTC 시그널링·DataChannel·포즈 소유 피어 (vr 서비스)
-│   │   ├── web_server.py        # HTTPS 정적 서빙 (8443, 443 별칭, 80 리다이렉트, vr 서비스)
-│   │   ├── robot_link.py        # vr 쪽: RtcHub ↔ ROS (포즈 발행·명령 서비스 호출·웹 상태 수신)
-│   │   └── operator_link.py     # robot 쪽: RtcHub와 같은 인터페이스의 ROS 창구 (포즈 수신·명령 래치·웹 상태 발행)
+│   ├── vr/
+│   │   ├── rtc_hub.py           # WebRTC 시그널링·DataChannel·포즈 소유 피어
+│   │   ├── web_server.py        # HTTPS 정적 서빙 (8443, 443 별칭, 80 리다이렉트)
+│   │   ├── robot_link.py        # RtcHub ↔ ROS (리타게팅 목표 발행·명령 서비스 호출·모드 상태·카메라 영상 중계)
+│   │   ├── arm_retargeter.py    # 팔 리타게팅 (클러치 델타)
+│   │   └── robot_visualizer.py  # 로봇 상태 토픽 → 전체 모델 FK·WebXR 변환 → robot_config·robot_state 방송
 │   ├── ros/
 │   │   ├── node_runner.py       # rclpy 노드와 단일 스레드 실행기 (asyncio와 병행)
 │   │   └── interfaces.py        # 토픽·서비스 이름, QoS, 메시지 변환
@@ -283,7 +293,7 @@ robot만 멈추면 hand는 마지막 모드의 손을 계속 구동하고, 손�
 | 서비스 | 로거 | 내용 |
 |---|---|---|
 | robot | `robot_controller` | 제어 상태, 루프 주기·넘침·처리 시간(평균·최대), IK 계산 시간, 전송률·전송 시간·건너뜀, 속도 클램프·추적 오차 재동기화 횟수 |
-| robot | `operator_link` | 팔·머리·손 목표 수신률(손은 출처별), 웹 상태 방송률, 명령 수신 |
+| robot | `operator_link` | 팔·머리·손 목표 수신률, 명령 수신 |
 | glove | `finger_retarget` | 손별 키포인트 수신률, 리타게팅 주기·계산 시간, 손별 굽힘 6값 |
 | vr | `robot_link` 팔 목표 발행률 | 팔 목표 발행률, robot 제어 상태 변화 |
 | robot | `image_publisher` | 영상 발행률, JPEG 압축 시간·프레임 크기 |
@@ -293,7 +303,8 @@ robot만 멈추면 hand는 마지막 모드의 손을 계속 구동하고, 손�
 | glove | `manus_glove` | raw skeleton 주기, 손별 손 크기(cm), 배터리 |
 | glove | `glove_main` | 손별 키포인트 발행률 |
 | vr | `rtc_hub` | 업링크 수신률, 클라이언트 수, 형식 오류 샘플 |
-| vr | `robot_link` | 포즈 발행률, 웹 상태 수신률, robot 서비스 연결·제어 상태 |
+| vr | `robot_link` | 포즈 발행률, 영상 수신률, robot 서비스 연결·제어 상태 |
+| vr | `robot_visualizer` | 로봇 상태 방송률, 모드, 관절 측정값 수신 여부 |
 
 ---
 
@@ -316,7 +327,7 @@ robot만 멈추면 hand는 마지막 모드의 손을 계속 구동하고, 손�
 - **팔**: 컨트롤러가 추적되는 동안 컨트롤러의 위치·자세 변화량(델타)을 1m = 1m로 따라간다
 - **손가락**: Manus 장갑의 손 모양을 리타게팅한 값을 따라간다
 - **머리**: 조작자 시선의 yaw·pitch를 따라간다. VR 시점은 로봇 머리 카메라 위치에 고정된다
-- **토르소**: ready 자세로 고정한다
+- **토르소**: vr은 토르소 목표를 보내지 않으므로 현재 자세(시작 시 ready)를 유지한다
 - **제어 종료**: Quest 시스템 메뉴로 VR을 끝내면 로봇이 ready 자세로 돌아간 뒤 제어를 해제한다
   - 브라우저가 꺼지는 등 종료 신호가 오지 않으면, 업링크가 3초 끊긴 시점에 그 자리에서 해제한다
   - 제어를 해제하면 명령 스트림만 닫는다. 서보는 켜진 채로 현재 자세를 유지한다
@@ -348,27 +359,31 @@ docker exec airlab_hw_vr /ros_entrypoint.sh bash -c 'cd /workspace && python too
 
 ### 7.1 팔: 클러치 델타 + Pink 미분 IK
 
-1. **리타게팅** (vr 서비스, `net/arm_retargeter.py`·`net/robot_link.py`)
+1. **리타게팅** (vr 서비스, `vr/arm_retargeter.py`·`vr/robot_link.py`)
    - `follow`가 켜지는 순간 조작자 손 포즈와 로봇 손 TCP 포즈를 앵커로 잡는다.
    - 이후에는 손의 이동·회전량만 TCP 앵커에 더한다. 그래서 사람과 로봇의 체격 차이와 무관하고, 추종을 시작할 때 로봇이 튀지 않는다.
    - 이동 방향은 앵커 시점의 사람 몸통 방향(어깨선) 기준으로 해석한다.
-   - 로봇 TCP 포즈는 `/robot/*/arm_state`(link_arm_6)에 robot_config의 `flange_to_tcp`를 곱해 얻고, 목표 TCP는 역변환해 `link_arm_6` 목표로 보낸다.
+   - 로봇 TCP 포즈는 `/robot/*/arm_state`(link_arm_6)에 `/robot/geometry`의 `flange_to_tcp`를 곱해 얻고, 목표 TCP는 역변환해 `link_arm_6` 목표로 보낸다.
    - robot이 `following`이 아니거나 `sync_epoch`가 바뀌면 클러치를 풀고, 체결 전 팔은 현재 `arm_state`를 목표로 보내 자세를 유지한다.
 2. **제어 루프** (robot 서비스, `robot/robot_controller.py`): 입력 주기와 무관하게 고정 주기(`CONTROL_RATE_HZ`)로 돈다
    - 마감 시각을 누적해 다음 주기를 잡는다. 한 주기를 넘기면 넘침으로 세고, 한 주기 이상 밀리면 마감 시각을 현재로 다시 잡는다.
-   - 입력(VR·비전 포즈 추정·정책)은 각자 주기로 최신 목표만 갱신한다. 루프는 최신 목표를 시간 기준 필터(α = 1 − exp(−dt/τ), 위치는 선형 보간, 회전은 slerp)로 따라간다. τ는 팔 `ARM_TARGET_FILTER_TAU_S`, 머리 `HEAD_TARGET_FILTER_TAU_S`다.
-   - 필터는 `sync_epoch`가 바뀌거나 목표가 끊기면 현재 IK 자세에서 다시 시작해 튀지 않는다.
+   - 입력(VR·비전 포즈 추정·정책)은 각자 주기로 최신 목표만 갱신한다. 루프는 최신 목표를 시간 기준 필터(α = 1 − exp(−dt/τ), 위치는 선형 보간, 회전은 slerp)로 따라간다. τ는 팔 `ARM_TARGET_FILTER_TAU_S`, 토르소·팔 관절 `JOINT_TARGET_FILTER_TAU_S`, 머리 `HEAD_TARGET_FILTER_TAU_S`다.
+   - 팔 제어 모드는 입력 쪽이 `/robot/{side}/set_control_mode`로 명시적으로 바꾼다. cartesian 팔은 `arm_target`만, joint 팔은 `joint_target`의 그 팔 관절만 쓴다. 토르소는 관절 목표로만 움직인다.
+   - 필터는 `sync_epoch`가 바뀌거나(팔 제어 모드 전환 포함) 목표가 끊기면 현재 IK 자세에서 다시 시작해 튀지 않는다.
+   - 팔 목표의 손목 중심은 현재 IK 자세(토르소 반영)의 어깨 중심 기준 도달 범위(`ARM_REACH_MARGIN_M` 여유) 안으로 자른다.
    - IK는 제어 루프 안에서 바로 푼다(스레드 왕복이나 다른 작업 끼어들기가 없다).
    - 속도 클램프는 경과 시간을 한 주기로 잘라 쓴다. 명령은 한 주기 안에 도달하도록 보내므로, 루프가 늦어져도 속도 상한을 넘는 명령이 나가지 않는다.
    - 로봇 전송(gRPC)은 별도 스레드(`robot-command-send`)가 최신 명령만 보낸다. 제어 루프는 응답을 기다리지 않고, 전송 전에 새 명령이 오면 이전 명령은 건너뛴다. 전송이 실패하면 다음 주기에 제어를 해제한다.
    - 명령 유지 시간(`CONTROL_HOLD_TIME_S`, 0.5초)은 주기와 무관한 고정값이다. 새 명령이 그 시간 동안 끊기면 로봇이 명령을 만료한다.
    - 제어 상태(`/robot/control_state`)는 값이 바뀔 때만 발행한다(래치 토픽).
-3. **IK** (robot 서비스, `ik/ik_solver.py`, Pink): 필터를 거친 `link_arm_6` 목표를 손 TCP 목표로 바꿔 푼다
-   - 팔 관절을 사람 팔(어깨 3·팔꿈치 1·전완 회전 1·손목 2)과 같게 해석해 손목 끝 회전 `arm_6`을 0°로 고정한다(`robot/robot_model.py`의 ready 값). 손목을 지나는 케이블 저항으로 `arm_6`을 크게 돌릴 수 없어서 0°로 둔다. IK는 양팔 12관절을 풀고, 명령은 14관절 모두 보낸다.
+3. **IK** (robot 서비스, `ik/ik_solver.py`, Pink): 필터를 거친 `link_arm_6` 목표(손 TCP 목표로 변환)와 관절 목표를 한 QP로 푼다
+   - 사람 팔 구조에 맞춘 제약 없이 로봇 관절을 모두 쓴다. IK는 토르소 6관절과 양팔 14관절(팔당 7관절)을 푼다. 사람에 맞춘 변환은 입력 쪽(리타게팅)에서 한다.
+   - 관절 목표도 같은 QP를 거치므로 관절 한계·속도 한계·자기 충돌 제약이 똑같이 걸린다. 충돌 쪽 이동만 막고 나머지는 따라간다.
    - 손 장착(`assets/inspire_hand/*.urdf`의 `{side}_hand_mount`)은 FT 센서와 손 사이 3D 프린팅 어댑터(약 12 mm)와 장착 회전(오른손 −89.4°, 왼손 +97.7°)을 반영한다. 회전은 D455 depth 다중 장면 정합으로 추정한 값이다.
    - 매 주기 QP를 한 번 풀어 관절 속도를 구하고 적분한다.
-   - 비용: 손 TCP 위치(가장 큼) > 손 자세
-   - 관절 위치 한계(URDF ∩ `SAFETY_JOINT_LIMITS`)와 속도 한계는 **제약**으로 걸어서 해가 넘지 않는다
+   - 비용: 손 TCP 위치(가장 큼) > 손 자세 > 관절 목표(`IK_JOINT_TARGET_COST`, 목표 없는 관절은 이전 해 유지) > 자세 유지(`IK_POSTURE_COST`, cartesian 팔의 남는 1자유도가 떠돌지 않게 ready 자세 쪽으로 약하게 당긴다)
+   - 관절 위치 한계(URDF)와 속도 한계는 **제약**으로 걸어서 해가 넘지 않는다
+   - 자기 충돌(`ik/collision_model.py`): URDF 캡슐(토르소·팔)과 손 캡슐(`HAND_COLLISION_CAPSULE`)로 왼팔↔오른팔, 팔↔토르소 쌍을 검사한다. 가장 가까운 `IK_COLLISION_ACTIVE_PAIRS`개 쌍에 barrier 제약을 걸어 `IK_COLLISION_MIN_DISTANCE_M`(3cm) 안으로 들어가지 않게 한다
    - 손 TCP = ee 프레임 + `HAND_TCP_OFFSET` (파지 중심)
 4. **안전 클램프** (`robot/robot_controller.py`)
    - 명령을 보내기 직전에 관절별 변화량을 속도 상한으로 다시 자르고 URDF 위치 한계로 자른다.
@@ -385,7 +400,7 @@ docker exec airlab_hw_vr /ros_entrypoint.sh bash -c 'cd /workspace && python too
 ### 7.3 카메라 영상 스크린
 
 - **발행** (robot, `camera/image_publisher.py`): 카메라 새 프레임을 JPEG(품질 `IMAGE_JPEG_QUALITY`)로 압축해 `/camera/color/image_raw/compressed`로 발행한다(최대 `IMAGE_RATE_HZ`). 내부 파라미터는 `/camera/color/camera_info`로 발행한다.
-- **중계** (vr, `net/robot_link.py`): JPEG를 다시 압축하지 않고 image 채널(비순서·재전송 없음)로 보낸다. 송신 대기가 쌓인 브라우저에는 그 프레임을 건너뛴다.
+- **중계** (vr, `vr/robot_link.py`): JPEG를 다시 압축하지 않고 image 채널(비순서·재전송 없음)로 보낸다. 송신 대기가 쌓인 브라우저에는 그 프레임을 건너뛴다.
 - **스크린 배치** (vr): 카메라 화각을 `IMAGE_SCREEN_DISTANCE_M`(2m) 거리에 펼친 꼭짓점 4개를 계산한다(픽셀 → 광학 방향 → `CAMERA_MOUNT_ROT` → 장착 링크 → WebXR 기저). 이를 `camera_screen` 메시지로 보낸다.
 - **표시** (브라우저, `render/image_view.js`): 스크린을 머리 카메라 앵커 아래에 두어 로봇 머리를 따라 움직이게 한다. VR 시점이 카메라 위치에 고정되어 있어 영상 속 물체와 가상 로봇 팔이 대략 겹쳐 보인다. 영상은 단안이라 2m 거리의 평면으로 보인다.
 
@@ -400,8 +415,11 @@ docker exec airlab_hw_vr /ros_entrypoint.sh bash -c 'cd /workspace && python too
 | 모드·로그 | `TELEOP_MODE`(환경 변수, robot 서비스), `LOG_DIR` |
 | 서비스 간 통신 | `HAND_STATE_RATE_HZ`, `HAND_STATE_STALE_S`, `ROS_STATS_INTERVAL_S` (토픽·QoS는 `teleop/ros/interfaces.py`) |
 | 네트워크 | `ROBOT_ADDRESS`, `HAND_ADDRESSES`, `DIRECT_LINK_SERVER_IP`, `HTTPS_PORT` |
-| 팔 IK | `IK_POSITION_COST`, `IK_ORIENTATION_COST`, `IK_LM_DAMPING`, `IK_VEL_FRACTION`, `IK_MAX_JOINT_VEL`, `SAFETY_JOINT_LIMITS`, `HAND_TCP_OFFSET`, `ARM_SCALE` |
-| 로봇 제어 | `CONTROL_RATE_HZ`, `CONTROL_HOLD_TIME_S`, `ARM_TARGET_FILTER_TAU_S`, `HEAD_TARGET_FILTER_TAU_S`, `IMPEDANCE_GAINS`, `CONTROL_INPUT_TIMEOUT_S`, `CONTROL_MAX_TRACKING_ERR`, `CONTROL_BODY_VEL_FRACTION`, `CONTROL_HEAD_VEL_FRACTION` |
+| 팔 IK | `IK_POSITION_COST`, `IK_ORIENTATION_COST`, `IK_LM_DAMPING`, `IK_VEL_FRACTION`, `IK_MAX_JOINT_VEL`, `IK_POSTURE_COST`, `IK_JOINT_TARGET_COST`, `HAND_TCP_OFFSET`, `ARM_SCALE` |
+| 자기 충돌 | `IK_COLLISION_MIN_DISTANCE_M`, `IK_COLLISION_BARRIER_GAIN`, `IK_COLLISION_ACTIVE_PAIRS`, `HAND_COLLISION_CAPSULE` |
+| 로봇 제어 | `CONTROL_RATE_HZ`, `CONTROL_HOLD_TIME_S`, `ARM_TARGET_FILTER_TAU_S`, `JOINT_TARGET_FILTER_TAU_S`, `HEAD_TARGET_FILTER_TAU_S`, `IMPEDANCE_GAINS`, `CONTROL_INPUT_TIMEOUT_S`, `CONTROL_MAX_TRACKING_ERR`, `CONTROL_BODY_VEL_FRACTION`, `CONTROL_HEAD_VEL_FRACTION` |
+| 목표 stamp | `POSE_STALE_S`, `HAND_TARGET_STALE_S`, `TARGET_STAMP_FUTURE_TOLERANCE_S`, `TARGET_REJECT_LOG_INTERVAL_S` |
+| 상태 발행 | `ROBOT_STATE_RATE_HZ`(관절·FT), `ROBOT_STATUS_RATE_HZ`, `CONTROL_DIAGNOSTICS_RATE_HZ`, `HAND_STATUS_RATE_HZ` |
 | Inspire 손 | `HAND_RATE_HZ`, `HAND_SPEED`, `HAND_FORCE_LIMIT`, `HAND_FROZEN_S`, `HAND_FROZEN_MIN_GAP`(응답 정지 판정) |
 | Manus·손 리타게팅 | `MANUS_AUTO_PAIR`, `MANUS_ALLOWED_GLOVE_IDS`(비우면 모든 장갑 허용), `HAND_RETARGET_SCALING`, `HAND_RETARGET_LOW_PASS_ALPHA`, `HAND_RETARGET_RATE_HZ`, `HAND_RETARGET_STALE_S` |
 | 카메라 | `CAMERA_WIDTH/HEIGHT/FPS`, `CAMERA_DEPTH_ENABLED`(기본 끔: color만 캡처), `CAMERA_DEPTH_PRESET`, `CAMERA_SPATIAL_*`, `CAMERA_TEMPORAL_*`, `CAMERA_MOUNT_*`(장착 보정) |
@@ -430,6 +448,8 @@ docker exec airlab_hw_vr /ros_entrypoint.sh bash -c 'cd /workspace && python too
 | 손가락이 움직이지 않는다 | `glove.log`에서 동글·장갑 목록·페어링 상태와 키포인트 발행률, `glove.log`의 `finger_retarget` 리타게팅률·`손 목표 발행`률, `robot.log`의 `operator_link` 손 목표 수신률, `hand.log`의 목표 수신률을 차례로 본다. robot은 제어 중일 때만 손 목표를 보낸다 |
 | 손가락 값이 이상하다 | `glove.log`의 `손 크기`가 17~20cm 정도인지 본다(값이 너무 작으면 노드 좌표 문제). 크기 차이는 `HAND_RETARGET_SCALING`으로 조정한다 |
 | `inspire_hand` 로그에 `응답 정지` 오류 | 손 내부 컨트롤러가 멈춘 상태다(통신은 되지만 구동·측정 갱신 없음). 그 손의 24V 전원을 껐다 켠다. 측정값이 다시 변하면 자동으로 준비 상태로 돌아온다 |
+| 목표를 보내는데 로봇이 움직이지 않는다 | `robot.log`의 `operator_link` `목표 거부` 경고를 본다. `stamp 없음`이면 header.stamp를 채우고, `미래 stamp`·`오래된 stamp`면 보내는 PC와 시계 동기화(chrony 등)를 확인한다. 거부가 없으면 `/robot/control_diagnostics`의 `arm_modes`·`ignored_targets`로 팔 제어 모드와 목표 종류가 맞는지 본다 |
+| 팔이 목표 근처에서 멈춘다 | `/robot/control_diagnostics`의 `closest_collision` 거리가 3cm 근처면 자기 충돌 제약에 걸린 것이고, `joints_at_limit`에 관절이 있으면 관절 한계다 |
 | 팔이 명령보다 처진다 | 임피던스 제어의 정상 특성이다(손·어댑터 무게). `IMPEDANCE_GAINS`의 팔 강성으로 줄인다 |
 | Inspire 손이 연결되지 않는다 | 24V 전원과 호스트 IP(`192.168.11.222`)를 확인한다. 손이 연결되지 않아도 팔 제어는 동작하고, 손 스레드는 재접속을 계속 시도한다 |
 | 카메라 영상이 안 보이거나 끊긴다 | `robot.log`의 `image_publisher`·`d455_camera` 발행률, `vr.log`의 `robot_link` 영상 수신률, 브라우저 HUD의 `영상: 수신/표시` 값을 차례로 본다. `스크린 대기`면 `camera_info`를 아직 못 받은 것이다 |

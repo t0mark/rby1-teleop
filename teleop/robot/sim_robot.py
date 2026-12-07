@@ -2,7 +2,7 @@
 
 명령 추종: 매 send_targets에서 관절 상태를 1차 지연으로 목표에 접근시킨다.
     state += (target − state) · (1 − exp(−dt/τ)),  τ = config.SIM_TRACKING_TAU
-초기 자세는 전 관절 0이다.
+초기 자세는 전 관절 0이다. 관절 속도는 위치 변화량 / dt로 추정하고, 토크·FT 센서는 0이다.
 """
 
 import logging
@@ -28,6 +28,7 @@ class SimRobotBackend(RobotBackend):
         # 시뮬 관절 상태(executor 스레드와 공유)와 연결·스트림 상태
         self._lock = threading.Lock()
         self._positions: dict[str, float] = {name: 0.0 for name in COMMAND_JOINT_NAMES}
+        self._velocities: dict[str, float] = {name: 0.0 for name in COMMAND_JOINT_NAMES}
         self._connected = False
         self._streaming = False
         self._velocity_limits: dict[str, float] = {}
@@ -73,6 +74,31 @@ class SimRobotBackend(RobotBackend):
         with self._lock:
             return dict(self._positions)
 
+    def joint_measurements(self) -> dict[str, dict[str, float]] | None:
+        """시뮬 관절 측정값 {position/velocity/torque: {관절명: 값}}을 반환한다 (토크는 0)."""
+        with self._lock:
+            return {
+                "position": dict(self._positions),
+                "velocity": dict(self._velocities),
+                "torque": {name: 0.0 for name in self._positions},
+            }
+
+    def ft_sensors(self) -> dict[str, tuple[list[float], list[float]]] | None:
+        """시뮬 FT 센서 {left/right: (힘 0, 토크 0)}를 반환한다."""
+        return {side: ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]) for side in ("left", "right")}
+
+    def status(self) -> dict:
+        """시뮬 하드웨어 상태를 반환한다 (전원·준비 정상, 비상정지 해제, Control Manager는 스트림 여부로 흉내)."""
+        return {
+            "connected": self._connected,
+            "streaming": self._streaming,
+            "power": True,
+            "emo_pressed": False,
+            "ready": True,
+            "control_manager": "Enabled" if self._streaming else "Idle",
+            "battery": {"voltage": 0.0, "level_percent": 100.0},
+        }
+
     def hand_fingers(self) -> dict[str, list[float]] | None:
         """손가락 측정 굽힘을 반환한다 (손 백엔드가 없거나 준비 전이면 None). 손 백엔드에 위임한다."""
         if self._hand is None:
@@ -104,7 +130,7 @@ class SimRobotBackend(RobotBackend):
             self.stop_stream()
             return False
 
-        # 1차 지연으로 관절 상태를 목표 쪽으로 진행하고 최대 추종 오차 기록
+        # 1차 지연으로 관절 상태를 목표 쪽으로 진행하고 속도 추정·최대 추종 오차 기록
         alpha = 1.0 - math.exp(-dt / self._tau)
         with self._lock:
             worst_error = 0.0
@@ -112,6 +138,7 @@ class SimRobotBackend(RobotBackend):
                 tracking_error = named[name] - self._positions[name]
                 worst_error = max(worst_error, abs(tracking_error))
                 self._positions[name] += tracking_error * alpha
+                self._velocities[name] = tracking_error * alpha / dt if dt > 0.0 else 0.0
             self._worst_err = max(self._worst_err, worst_error)
 
         # 수신 통계
@@ -125,6 +152,8 @@ class SimRobotBackend(RobotBackend):
         if not self._streaming:
             return
         self._streaming = False
+        with self._lock:
+            self._velocities = {name: 0.0 for name in self._positions}
         logger.info("시뮬 명령 스트림 닫힘 — 현재 자세 유지")
 
     def _log_stats(self):

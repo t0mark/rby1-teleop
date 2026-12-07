@@ -48,6 +48,11 @@ class Rby1Backend(RobotBackend):
         # 최신 관절값(SDK 콜백 스레드와 공유)과 마지막 수신 시각(monotonic, 수신 전 0.0), 두절 로그 플래그
         self._lock = threading.Lock()
         self._positions: dict[str, float] | None = None
+        # 최신 관절 속도·토크, 손목 FT 센서, 하드웨어 상태 (SDK 콜백 스레드와 공유)
+        self._velocities: dict[str, float] = {}
+        self._torques: dict[str, float] = {}
+        self._ft_sensors: dict[str, tuple[list[float], list[float]]] | None = None
+        self._hardware_status: dict = {}
         self._state_rx_mono = 0.0
         self._state_stale_logged = False
         self._connected = False
@@ -104,7 +109,7 @@ class Rby1Backend(RobotBackend):
         self._joint_names = list(robot.model().robot_joint_names)
         self._ensure_power()
 
-        # 상태 구독: 콜백이 SDK 스레드에서 호출된다
+        # 상태 구독: 콜백이 SDK 스레드에서 로봇 상태·Control Manager 상태와 함께 호출된다
         robot.start_state_update(self._on_state, self._rate_hz)
         self._connected = True
         logger.info(
@@ -127,11 +132,27 @@ class Rby1Backend(RobotBackend):
             logger.warning(f"전원 상태 확인 실패: {e!r}")
             return False
 
-    def _on_state(self, state):
-        """상태 구독 콜백(SDK 스레드): 최신 관절값을 이름 사전으로 바꿔 보관한다. 반환값 없음."""
-        # 관절값을 이름 사전으로 변환
+    def _on_state(self, state, control_manager_state):
+        """상태 구독 콜백(SDK 스레드): 관절 위치·속도·토크, FT 센서, 하드웨어 상태를 보관한다. 반환값 없음."""
+        # 관절값·FT·하드웨어 상태 변환
         try:
             positions = {name: float(value) for name, value in zip(self._joint_names, state.position)}
+            velocities = {name: float(value) for name, value in zip(self._joint_names, state.velocity)}
+            torques = {name: float(value) for name, value in zip(self._joint_names, state.torque)}
+            ft_sensors = {
+                side: (np.asarray(sensor.force, dtype=float).tolist(), np.asarray(sensor.torque, dtype=float).tolist())
+                for side, sensor in (("left", state.ft_sensor_left), ("right", state.ft_sensor_right))
+            }
+            hardware_status = {
+                "power": all(power.state == self._rby.PowerState.State.PowerOn for power in state.power_states),
+                "emo_pressed": any(emo.state == self._rby.EMOState.State.Pressed for emo in state.emo_states),
+                "ready": bool(np.all(state.is_ready)),
+                "control_manager": control_manager_state.state.name,
+                "battery": {
+                    "voltage": float(state.battery_state.voltage),
+                    "level_percent": float(state.battery_state.level_percent),
+                },
+            }
         except Exception as e:
             logger.warning(f"상태 파싱 실패: {e!r}")
             return
@@ -139,6 +160,10 @@ class Rby1Backend(RobotBackend):
         # 최신 값과 수신 시각 보관
         with self._lock:
             self._positions = positions
+            self._velocities = velocities
+            self._torques = torques
+            self._ft_sensors = ft_sensors
+            self._hardware_status = hardware_status
             self._state_rx_mono = time.monotonic()
 
     def joint_positions(self) -> dict[str, float] | None:
@@ -159,6 +184,27 @@ class Rby1Backend(RobotBackend):
                 self._state_stale_logged = False
 
             return None if stale else dict(self._positions)
+
+    def joint_measurements(self) -> dict[str, dict[str, float]] | None:
+        """최신 관절 측정값 {position/velocity/torque: {관절명: 값}}을 반환한다 (수신 전이거나 오래됐으면 None)."""
+        positions = self.joint_positions()
+        if positions is None:
+            return None
+        with self._lock:
+            return {"position": positions, "velocity": dict(self._velocities), "torque": dict(self._torques)}
+
+    def ft_sensors(self) -> dict[str, tuple[list[float], list[float]]] | None:
+        """손목 FT 센서 {left/right: (힘[3] N, 토크[3] Nm)}를 반환한다 (수신 전이거나 오래됐으면 None)."""
+        if self.joint_positions() is None:
+            return None
+        with self._lock:
+            return dict(self._ft_sensors) if self._ft_sensors is not None else None
+
+    def status(self) -> dict:
+        """하드웨어 상태 {connected, streaming, power, emo_pressed, ready, control_manager, battery}를 반환한다 (상태 수신 전이면 연결·스트림만)."""
+        with self._lock:
+            hardware_status = dict(self._hardware_status)
+        return {"connected": self._connected, "streaming": self.streaming, **hardware_status}
 
     def hand_fingers(self) -> dict[str, list[float]] | None:
         """손 백엔드의 손가락 측정 굽힘을 반환한다 (손 백엔드가 없거나 준비 전이면 None)."""
