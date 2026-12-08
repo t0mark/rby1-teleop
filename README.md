@@ -137,17 +137,15 @@ sudo scripts/setup_robot_lan.sh
 
 | 명령 | 동작 |
 |---|---|
-| `scripts/run_teleop.sh [--hand-only] [--dev]` | 전체 파이프라인 실행 + 로그 출력. Ctrl+C나 창 닫기로 종료 |
-| `scripts/run_hand.sh` | `run_teleop.sh --hand-only`와 같음 |
-| `scripts/start_pose.sh [--hand-only] [--dev]` | 노드를 백그라운드로 실행 |
-| `scripts/stop_pose.sh` | 로봇 제어 해제(`/robot/stop`) 후 노드 종료 (컨테이너는 유지) |
+| `scripts/run_body_hand.sh [--dev]` | 휴먼+핸드: 팔·머리·손 모두 추종 |
+| `scripts/run_body.sh [--dev]` | 휴먼 전용: 팔·머리만 추종, 손 추론·명령 끔 |
+| `scripts/run_hand.sh [--dev]` | 핸드 전용: 팔·머리는 ready 자세 고정, 손만 추종 |
 
 | 옵션 | 동작 |
 |---|---|
-| `--hand-only` | 팔·머리는 ready 자세로 고정하고 손만 따라감 |
 | `--dev` | 실제 로봇 대신 이 PC의 `robot` 컨테이너에서 robot_control을 시뮬 로봇·손(`TELEOP_MODE=dev`)으로 실행 |
 
-`start_pose.sh`는 컨테이너를 띄우고 ROS 패키지 빌드를 기다린 뒤, pose 노드 준비가 끝나면 `/robot/start`를 호출합니다. teleop 로그에 제어 상태 전이가 없으면 다시 요청합니다. 실행 로그는 `logs/<날짜_시간>/`에 노드별로 저장됩니다.
+`run_*.sh`는 컨테이너를 띄우고 ROS 패키지 빌드를 기다린 뒤, pose 노드 준비가 끝나면 `/robot/start`를 호출합니다. teleop 로그에 제어 상태 전이가 없으면 다시 요청하고, 이후 로그를 실시간으로 보여 줍니다. 실행 중 `s` 키로 `/robot/start`, `x` 키로 `/robot/stop`(제어 해제, 노드 유지)을 호출합니다. Ctrl+C나 창 닫기로 `/robot/stop` 호출 후 노드를 종료합니다(컨테이너는 유지). 다른 `run_*.sh`가 실행 중이면 시작하지 않습니다. 실행 로그는 `logs/<날짜_시간>/`에 노드별로 저장됩니다.
 
 컨테이너까지 내리려면:
 
@@ -186,4 +184,4 @@ docker compose -f docker/compose.yml down
 - **pose 노드 준비 실패**: `logs/<최신>/pose.log`를 확인합니다. `checkpoints/fab`, `checkpoints/fah` 구조가 위와 같은지 먼저 봅니다.
 - **`MANO_RIGHT.pkl` 없음 경고**: 손 추론을 빼고 전신만 실행됩니다. `checkpoints/fah/mano/`를 확인합니다.
 - **`/robot/start` 호출 실패**: 로봇 PC 서비스가 떠 있는지, `ping rby1.local`이 되는지, `docker/fastdds_lan.xml`의 포트 이름이 `ip -br link`의 랜 포트와 같은지 확인합니다. `--dev`라면 `logs/<최신>/robot.log`를 봅니다.
-- **RViz 창이 안 뜸**: 호스트에서 `xhost +local:docker`를 실행합니다(`start_pose.sh`가 자동으로 실행함).
+- **RViz 창이 안 뜸**: 호스트에서 `xhost +local:docker`를 실행합니다(`run_*.sh`가 자동으로 실행함).

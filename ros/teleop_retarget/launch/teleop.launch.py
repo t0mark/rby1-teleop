@@ -10,8 +10,9 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
-    # 실행 인자 (hand_only:=true 면 팔/머리 고정, 손만 추종)
+    # 실행 인자 (hand_only:=true 면 팔/머리 고정, 손만 추종 / enable_hand:=false 면 손 명령 끔)
     hand_only_arg = DeclareLaunchArgument('hand_only', default_value='false')
+    enable_hand_arg = DeclareLaunchArgument('enable_hand', default_value='true')
 
     # 리타게팅 설정 파일
     teleop_config = os.path.join(get_package_share_directory('teleop_retarget'), 'config', 'teleop.yaml')
@@ -21,6 +22,7 @@ def generate_launch_description():
         package='teleop_retarget', executable='teleop_node', name='teleop_node', output='screen',
         parameters=[teleop_config, {
             'hand_only': ParameterValue(LaunchConfiguration('hand_only'), value_type=bool),
+            'enable_hand': ParameterValue(LaunchConfiguration('enable_hand'), value_type=bool),
         }])
 
-    return LaunchDescription([hand_only_arg, teleop_node])
+    return LaunchDescription([hand_only_arg, enable_hand_arg, teleop_node])

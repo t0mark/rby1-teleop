@@ -78,5 +78,5 @@ services:
       TELEOP_MODE: dev
     volumes:
       - ./fastdds_lan.xml:/workspace/docker/fastdds_lan.xml:ro
-    # 서비스는 start_pose.sh --dev 가 실행, 컨테이너는 대기
+    # 서비스는 run_*.sh --dev 가 실행, 컨테이너는 대기
     command: sleep infinity
