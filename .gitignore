@@ -1,5 +1,9 @@
 checkpoints/
 
+# 외부 저장소 (README 의 코드 받기 참고)
+src/FAB/
+src/FAH/
+
 _tmp/
 
 logs/

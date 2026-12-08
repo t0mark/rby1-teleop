@@ -17,8 +17,8 @@ vision_teleop/
 │   ├── pose/Dockerfile      # GPU 추론 (FAB, FAH, 리타게팅)
 │   └── utils/Dockerfile     # RealSense, RViz, 서비스 호출
 ├── src/                     # 소스 코드 (ROS 무관, pose 이미지에 pip -e 설치)
-│   ├── FAB/                 # 전신 포즈 추정
-│   ├── FAH/                 # 손 포즈 추정
+│   ├── FAB/                 # 전신 포즈 추정 (외부 저장소, git 제외)
+│   ├── FAH/                 # 손 포즈 추정 (외부 저장소, git 제외)
 │   └── retarget/            # 사람 포즈 → 팔(해석적 IK)·머리·Inspire 손 관절 리타게팅
 ├── ros/                     # src/ 를 감싸는 ROS 노드·메시지
 │   ├── pose_estimation/     # 카메라·포즈 추정·시각화 노드
@@ -46,6 +46,15 @@ vision_teleop/
 ```bash
 git clone -b vision https://github.com/t0mark/<저장소 이름>.git vision_teleop
 cd vision_teleop
+```
+
+FAB·FAH는 외부 저장소라 이 저장소에 포함돼 있지 않습니다. `src/`에 따로 받고 검증한 commit으로 맞춥니다.
+
+```bash
+git clone https://github.com/noahcao/FAB src/FAB
+git -C src/FAB checkout 181e5bdc026cafa6144737a0a3984a13dfbb688f
+git clone https://github.com/noahcao/FAH src/FAH
+git -C src/FAH checkout 4c0902aab99edc3d2d20f0faa95b255783dd3913
 ```
 
 ### 3. 이미지 빌드, 컨테이너 기동
