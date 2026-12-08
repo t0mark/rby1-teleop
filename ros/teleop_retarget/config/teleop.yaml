@@ -12,26 +12,8 @@ teleop_node:
     # 손: 왼손 엄지 회전 반전
     flip_left_thumb_rotate: false
 
-    # 팔: 위치 변화량 배율 (손목이 빠를 때 / 느릴 때), 배율 전환 손목 속도 [m/s], 기준점에서 최대 이동 거리 [m]
-    arm_position_scale: 1.0
-    arm_precision_scale: 0.3
-    arm_slow_speed: 0.08
-    arm_fast_speed: 0.4
-    arm_max_offset: 0.4
-
-    # 떨림 필터 (속도 적응형): 차단 주파수 = min_cutoff [Hz] + beta × 속도, 클수록 덜 거름 (지연 감소)
-    arm_position_min_cutoff: 1.0
-    arm_position_beta: 6.0
-    hand_rotation_min_cutoff: 0.5
-    hand_rotation_beta: 1.0
-    head_angle_min_cutoff: 1.0
-    head_angle_beta: 1.0
-    filter_derivative_cutoff: 1.0
-
-    # 쥐기·펴기 중 팔 고정: 쥠 정도(0~1) 필터 차단 주파수 [Hz], 변화 속도 기준 [1/s], 변화가 멈춘 뒤 고정 유지 [s]
-    grasp_closure_min_cutoff: 3.0
-    grasp_speed_threshold: 0.8
-    grasp_hold_duration: 0.3
+    # 팔: 팔꿈치 축 기준 전환 굽힘 범위 [deg] (하한 이하 = 곧은 팔, 손바닥 폭 기준 / 상한 이상 = 실제 굽힘 면)
+    arm_straight_elbow_bend_range: [5.0, 30.0]
 
     # 머리: 방향 부호 (yaw 왼쪽 +, pitch 아래 + 기준), 관절 제한 [rad]
     head_yaw_sign: 1.0
@@ -39,12 +21,11 @@ teleop_node:
     head_yaw_limits: [-0.5, 0.5]
     head_pitch_limits: [-0.3, 0.8]
 
-    # 시간 기준 [s]: 손 회전 유효 시간, 사람 놓침 판단, 로봇 상태 유효 시간
-    hand_timeout: 0.3
+    # 시간 기준 [s]: 사람 놓침 판단, 로봇 상태 유효 시간
     human_lost_timeout: 0.5
     robot_state_timeout: 0.5
 
-    # 사람 포즈로 목표를 못 보낼 때(대기·복귀 중, 사람 미검출) 제자리 유지 목표(현재 팔/머리 자세) 발행 주기 [Hz]
+    # 사람 포즈로 목표를 못 보낼 때(대기·복귀 중, 사람 미검출) 제자리 유지 목표(현재 팔/머리 관절값) 발행 주기 [Hz]
     hold_rate: 30.0
 
     # 대상 사람이 처음 잡히거나 바뀌어 ready 복귀한 뒤 추종 전 정지 시간 [s]

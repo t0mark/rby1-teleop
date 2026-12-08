@@ -38,6 +38,7 @@ services:
       DISPLAY: ${DISPLAY}
       QT_X11_NO_MITSHM: 1
     volumes:
+      - ../src/retarget:/workspace/src/retarget
       - ../ros:/workspace/ros
       - ./fastdds_lan.xml:/workspace/docker/fastdds_lan.xml:ro
       - /dev:/dev
@@ -58,8 +59,6 @@ services:
       FAH_HOME: /workspace/checkpoints/fah
       # torch.compile(inductor·triton) 캐시 위치 (컨테이너를 다시 만들어도 유지)
       TORCHINDUCTOR_CACHE_DIR: /workspace/checkpoints/torch_compile_cache
-      # 손 리타게팅(dex-retargeting) URDF 기준 폴더
-      DEX_URDF_DIR: /workspace/src/dex-urdf/robots/hands
     volumes:
       - ../src:/workspace/src
       - ../ros:/workspace/ros
@@ -67,22 +66,17 @@ services:
       - ./fastdds_lan.xml:/workspace/docker/fastdds_lan.xml:ro
 
   # robot_control 의 robot·hand 서비스 (TELEOP_MODE=dev: 시뮬 로봇·손, 실제 로봇 제어 없음)
+  # 이미지에 robot_control 코드 포함 (빌드는 robot_control 저장소에서)
   robot:
     network_mode: host
     ipc: host
     init: true
-    build:
-      context: ../reference/robot_control/docker
-      dockerfile: robot.Dockerfile
-      additional_contexts:
-        ros_pkgs: ../reference/robot_control/ros
     image: t0mark251/rby1-web-teleop-robot
     container_name: airlab_hw_robot
     environment:
       <<: *env
       TELEOP_MODE: dev
     volumes:
-      - ../reference/robot_control:/workspace
       - ./fastdds_lan.xml:/workspace/docker/fastdds_lan.xml:ro
     # 서비스는 start_pose.sh --dev 가 실행, 컨테이너는 대기
     command: sleep infinity

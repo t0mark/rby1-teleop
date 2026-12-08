@@ -1,6 +1,6 @@
 """MANO 21점 손 키포인트를 Inspire Hand(RH56) 6자유도 명령(0~1000)으로 리타게팅한다.
 
-reference/hand_retarget_pkg 의 dex-retargeting 벡터 방식(MCP 기준 설정)을 그대로 따른다.
+dex-retargeting 벡터 방식(MCP 기준 설정)을 쓴다.
 왼손은 좌우 반전해 오른손 형상으로 바꾼 뒤 같은 오른손 설정으로 리타게팅한다 (Inspire 왼손은 오른손의 거울상).
 """
 import numpy as np
@@ -72,11 +72,6 @@ class InspireHandRetargeter:
         if side == 'left' and self._flip_left_thumb_rotate:
             commands[5] = INSPIRE_COMMAND_MAX - commands[5]
         return commands
-
-    def compute_closure(self, commands):
-        """Inspire 명령 6개 → 손 쥠 정도 (0 = 펼침, 1 = 쥠, 엄지 회전 제외 5개 굽힘 평균)."""
-        bend_commands = np.asarray(commands[:5], dtype=np.float64)
-        return float(1.0 - np.mean(bend_commands) / INSPIRE_COMMAND_MAX)
 
     def to_mano_frame(self, keypoints):
         """손목을 원점으로 옮기고 손바닥(손목, 검지 MCP, 중지 MCP) 평면 기준 좌표계로 회전한다."""

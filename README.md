@@ -16,14 +16,17 @@ vision_teleop/
 │   ├── fastdds_lan.xml      # 로봇 PC 유선 통신용 DDS 프로필
 │   ├── pose/Dockerfile      # GPU 추론 (FAB, FAH, 리타게팅)
 │   └── utils/Dockerfile     # RealSense, RViz, 서비스 호출
-├── ros/
+├── src/                     # 소스 코드 (ROS 무관, pose 이미지에 pip -e 설치)
+│   ├── FAB/                 # 전신 포즈 추정
+│   ├── FAH/                 # 손 포즈 추정
+│   └── retarget/            # 사람 포즈 → 팔(해석적 IK)·머리·Inspire 손 관절 리타게팅
+├── ros/                     # src/ 를 감싸는 ROS 노드·메시지
 │   ├── pose_estimation/     # 카메라·포즈 추정·시각화 노드
 │   ├── pose_msgs/           # BodyPose, HandPose 메시지
-│   ├── teleop_retarget/     # 팔·머리·손 리타게팅 노드
-│   └── rby1_description/    # RB-Y1 URDF·메시, 로봇 관절 상태 중계
+│   ├── teleop_retarget/     # 리타게팅 노드 (src/retarget 사용)
+│   ├── teleop_msgs/         # robot_control 과 공유하는 메시지·서비스 (SetMode 등)
+│   └── rby1_description/    # RB-Y1·Inspire 손 URDF·메시, 로봇 관절 상태 중계
 ├── scripts/                 # 실행·종료·네트워크 설정 스크립트
-├── src/                     # FAB, FAH, dex-urdf 소스
-├── reference/               # 참고 코드 (robot_control: 로봇 PC 제어 코드, dev 모드에서 사용)
 ├── checkpoints/             # 모델 가중치 (git 제외)
 └── logs/                    # 실행 로그 (git 제외)
 ```
@@ -50,6 +53,12 @@ cd vision_teleop
 ```bash
 docker compose -f docker/compose.yml build
 docker compose -f docker/compose.yml up -d utils pose
+```
+
+`--dev`용 `robot` 이미지는 여기서 빌드하지 않습니다. robot_control 저장소에서 빌드해 올린 이미지(robot_control 코드 포함)를 받아 씁니다.
+
+```bash
+docker compose -f docker/compose.yml pull robot
 ```
 
 ### 4. 가중치 받기
@@ -143,10 +152,12 @@ docker compose -f docker/compose.yml down
 |---|---|---|---|
 | utils | `airlab_hw_utils` | `t0mark251/utils` | RealSense 카메라, viz, RViz, 서비스 호출 |
 | pose | `airlab_hw_pose` | `t0mark251/pose` | 포즈 추정(GPU), 리타게팅 |
-| robot | `airlab_hw_robot` | `t0mark251/rby1-web-teleop-robot` | `--dev` 전용, robot_control 시뮬 로봇·손 |
+| robot | `airlab_hw_robot` | `t0mark251/rby1-web-teleop-robot` | `--dev` 전용, robot_control 시뮬 로봇·손 (코드는 이미지에 포함, robot_control 저장소에서 빌드) |
 
 - 모든 컨테이너가 `network_mode: host`, `ROS_DOMAIN_ID=0`, Fast DDS(`docker/fastdds_lan.xml`)를 씁니다.
 - utils·pose는 시작할 때 마운트된 `ros/`를 컨테이너 안 `/root/ros_ws`에 빌드합니다.
+- pose는 `src/`를 마운트하고 FAB·FAH·retarget을 편집 모드(pip -e)로 설치해 두므로 `src/` 수정은 노드 재시작만으로 반영됩니다.
+- utils도 viz 노드의 몸통 좌표계 계산을 위해 `src/retarget`을 마운트하고 편집 모드로 설치해 둡니다.
 - `torch.compile` 캐시는 `checkpoints/torch_compile_cache/`에 저장됩니다. 처음 실행하면 FAB 컴파일에 2분가량 걸리고, 이후에는 약 40초면 준비됩니다.
 
 ## ROS 인터페이스
@@ -156,10 +167,10 @@ docker compose -f docker/compose.yml down
 | `/pose/camera/color/image_raw` | `sensor_msgs/Image` | 포즈 추정용 RealSense 컬러 영상 (640x480) |
 | `/pose/bodies` | `pose_msgs/BodyPoseArray` | 대상 1명 전신, MHR70 관절 70점 3D·2D (카메라 좌표 [m]) |
 | `/pose/hands` | `pose_msgs/HandPoseArray` | 좌/우 손 21점 3D·2D (카메라 좌표 [m]) |
-| `/robot/{left,right}/arm_target` | `geometry_msgs/PoseStamped` | 팔 끝 목표 자세 |
-| `/robot/joint_target` | `sensor_msgs/JointState` | 머리 관절 목표 |
+| `/robot/joint_target` | `sensor_msgs/JointState` | 팔 14 + 머리 2 관절 목표 (joint 모드) |
 | `/robot/hand_target` | `sensor_msgs/JointState` | Inspire 손 관절 목표 |
 | `/robot/start`, `/robot/stop`, `/robot/ready` | `std_srvs/Trigger` | 로봇 제어 시작·해제·ready 자세 복귀 |
+| `/robot/{left,right}/set_control_mode` | `teleop_msgs/SetMode` | 팔 제어 모드 전환 (teleop은 joint 모드로 설정) |
 
 ## 문제 해결
 

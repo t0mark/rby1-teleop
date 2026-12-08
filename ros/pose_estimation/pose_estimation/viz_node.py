@@ -19,6 +19,7 @@ from std_msgs.msg import ColorRGBA, Header
 from visualization_msgs.msg import Marker, MarkerArray
 
 from pose_msgs.msg import BodyPoseArray, HandPoseArray
+from retarget.body_frame import compute_torso_frame
 
 # MHR70 몸 골격 연결 (다리, 몸통, 팔, 얼굴, 발, 목: fab.metadata.mhr70 skeleton_info 기준 + 목)
 BODY_LINKS = [
@@ -27,10 +28,6 @@ BODY_LINKS = [
     (5, 69), (6, 69), (69, 0),
 ]
 BODY_JOINT_INDICES = list(range(0, 21)) + [41, 62, 69]
-
-# 몸통 좌표계 계산용 MHR70 어깨·엉덩이 인덱스
-MHR70_SHOULDER = {'left': 5, 'right': 6}
-MHR70_HIP = {'left': 9, 'right': 10}
 
 # 손 21점 연결 (손목 → 각 손가락 끝)
 HAND_LINKS = [
@@ -47,23 +44,6 @@ BODY_LINE_WIDTH = 0.02
 BODY_JOINT_SIZE = 0.04
 HAND_LINE_WIDTH = 0.005
 HAND_JOINT_SIZE = 0.01
-
-
-def compute_torso_frame(keypoints_3d):
-    """MHR70 관절(카메라 좌표, N x 3)로 몸통 좌표계 원점(어깨 중앙)과 회전 행렬(열 = x 앞 / y 왼쪽 / z 위)을 구한다."""
-    left_shoulder = keypoints_3d[MHR70_SHOULDER['left']]
-    right_shoulder = keypoints_3d[MHR70_SHOULDER['right']]
-    shoulder_center = (left_shoulder + right_shoulder) / 2
-    pelvis = (keypoints_3d[MHR70_HIP['left']] + keypoints_3d[MHR70_HIP['right']]) / 2
-
-    # y: 오른쪽 어깨 → 왼쪽 어깨, z: 골반 → 어깨 중앙 (y 에 수직), x: 사람 정면
-    y_axis = left_shoulder - right_shoulder
-    y_axis = y_axis / np.linalg.norm(y_axis)
-    up_vector = shoulder_center - pelvis
-    z_axis = up_vector - np.dot(up_vector, y_axis) * y_axis
-    z_axis = z_axis / np.linalg.norm(z_axis)
-    x_axis = np.cross(y_axis, z_axis)
-    return shoulder_center, np.stack([x_axis, y_axis, z_axis], axis=1)
 
 
 def points_to_array(points):

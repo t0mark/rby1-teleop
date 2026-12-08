@@ -41,11 +41,12 @@ RUN pip install --no-cache-dir \
 # 손 리타게팅 (dex-retargeting, pinocchio 포함) 설치
 RUN pip install --no-cache-dir dex_retargeting==0.4.6 'numpy<2'
 
-# FAB(전신)·FAH(손) 소스를 실행 시 마운트 경로(/workspace/src)에 복사해 편집 모드 설치
+# FAB(전신)·FAH(손)·retarget(리타게팅) 소스를 실행 시 마운트 경로(/workspace/src)에 복사해 편집 모드 설치
 # (의존성은 위에서 설치됨, FAB 의 opencv-python-headless 가 numpy 2.x 를 끌어오지 않도록 --no-deps)
 COPY src/FAB /workspace/src/FAB
 COPY src/FAH /workspace/src/FAH
-RUN pip install --no-cache-dir --no-deps -e /workspace/src/FAB -e /workspace/src/FAH
+COPY src/retarget /workspace/src/retarget
+RUN pip install --no-cache-dir --no-deps -e /workspace/src/FAB -e /workspace/src/FAH -e /workspace/src/retarget
 
 # 셸 진입 시 ROS 환경 로드
 RUN echo "source /opt/ros/jazzy/setup.bash" >> /root/.bashrc

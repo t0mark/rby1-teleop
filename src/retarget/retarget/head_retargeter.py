@@ -1,12 +1,12 @@
 """MHR70 얼굴 관절(코·귀)로 구한 머리 방향을 로봇 머리 관절(head_0 = yaw, head_1 = pitch) 목표로 옮긴다.
 
 사람 머리 정면 방향은 두 귀 중앙 → 코 벡터를 몸통 좌표계(x 앞, y 왼쪽, z 위)로 옮겨 구하고, 동기화 시점 대비 변화량만 더한다.
-  목표 = 로봇 기준 관절각 + 부호 × (걸러진 사람 현재 각 - 사람 기준 각)
+  목표 = 로봇 기준 관절각 + 부호 × (사람 현재 각 - 사람 기준 각)
 (귀 → 코 벡터는 원래 약간 아래를 향하지만 변화량만 쓰므로 상쇄된다.)
 """
 import numpy as np
 
-from teleop_retarget.arm_retargeter import compute_torso_frame
+from retarget.body_frame import compute_torso_frame
 
 # MHR70 얼굴 관절 인덱스
 MHR70_NOSE = 0
@@ -28,11 +28,7 @@ def compute_head_angles(joints_3d):
 class HeadRetargeter:
     """동기화 기준(로봇 관절각/사람 머리각)을 유지하며 사람 머리각 → 로봇 head_0, head_1 목표를 계산한다."""
 
-    def __init__(self, angle_filter, yaw_sign=1.0, pitch_sign=1.0, yaw_limits=(-0.5, 0.5), pitch_limits=(-0.3, 0.8),
-                 logger=None):
-        # 사람 머리각 필터 (속도 적응형)
-        self._angle_filter = angle_filter
-
+    def __init__(self, yaw_sign=1.0, pitch_sign=1.0, yaw_limits=(-0.5, 0.5), pitch_limits=(-0.3, 0.8), logger=None):
         self._angle_signs = np.array([yaw_sign, pitch_sign])
         self._lower_limits = np.array([yaw_limits[0], pitch_limits[0]])
         self._upper_limits = np.array([yaw_limits[1], pitch_limits[1]])
@@ -47,19 +43,17 @@ class HeadRetargeter:
     def has_reference(self):
         return self._robot_reference_angles is not None
 
-    def reset_reference(self, robot_angles, human_angles, timestamp):
-        """현재 로봇 머리 관절각과 사람 머리각을 새 기준으로 잡는다 (필터도 사람 머리각으로 초기화)."""
+    def reset_reference(self, robot_angles, human_angles):
+        """현재 로봇 머리 관절각과 사람 머리각을 새 기준으로 잡는다."""
         self._robot_reference_angles = np.asarray(robot_angles, dtype=np.float64)
-        self._angle_filter.reset()
-        self._human_reference_angles = self._angle_filter.filter(human_angles, timestamp)
+        self._human_reference_angles = np.asarray(human_angles, dtype=np.float64)
         self._target_angles = self._robot_reference_angles.copy()
         self.log(f'머리 기준 재설정: 로봇 {np.round(self._robot_reference_angles, 3).tolist()}')
 
-    def compute_target(self, human_angles, timestamp):
-        """사람 머리각, 영상 시각[s] → 로봇 [head_0, head_1] 목표 [rad] (필터링 후 관절 제한 적용)."""
-        filtered_angles = self._angle_filter.filter(human_angles, timestamp)
+    def compute_target(self, human_angles):
+        """사람 머리각 → 로봇 [head_0, head_1] 목표 [rad] (관절 제한 적용)."""
         target_angles = self._robot_reference_angles + self._angle_signs * (
-            filtered_angles - self._human_reference_angles)
+            human_angles - self._human_reference_angles)
         self._target_angles = np.clip(target_angles, self._lower_limits, self._upper_limits)
         return self._target_angles.copy()
 
