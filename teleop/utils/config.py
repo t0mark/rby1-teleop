@@ -93,6 +93,8 @@ IK_DAMPING = 1e-6
 IK_POSTURE_COST = 1e-3
 # IK 관절 목표 비용(1/rad): 관절 목표로 제어하는 관절(토르소·관절 모드 팔·목표가 끊긴 팔 유지)을 목표 각도로 당긴다
 IK_JOINT_TARGET_COST = 10.0
+# IK 토르소 고정: True면 IK가 토르소 관절을 움직이지 않는다 (팔만으로 손 목표 추종, 토르소 관절 목표 무시, ready 복귀는 그대로)
+IK_LOCK_TORSO = True
 # IK 자기 충돌 회피: 충돌 쌍 최소 거리(m)와 barrier 게인 (ready 자세에서 이 거리보다 가까운 쌍은 검사에서 제외)
 IK_COLLISION_MIN_DISTANCE_M = 0.03
 IK_COLLISION_BARRIER_GAIN = 1.0

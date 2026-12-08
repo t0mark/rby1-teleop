@@ -7,6 +7,7 @@ QP 구성
     · 관절 목표가 있는 관절(토르소·관절 모드 팔): 그 목표로 강하게 (IK_JOINT_TARGET_COST)
     · 그 밖의 관절(목표가 끊긴 팔·토르소): 이전 해로 강하게 (유지)
 - 제약: 관절 위치(URDF)·속도 한계, 자기 충돌 barrier(최근접 IK_COLLISION_ACTIVE_PAIRS개 쌍, 최소 거리 IK_COLLISION_MIN_DISTANCE_M)
+    IK_LOCK_TORSO면 토르소 관절 변위를 0으로 묶는 제약을 더한다
 그래서 관절 목표로 움직이는 관절도 충돌 쪽으로는 움직이지 않는다.
 """
 
@@ -17,7 +18,7 @@ import numpy as np
 import pinocchio as pin
 from pink import Configuration, solve_ik
 from pink.barriers import SelfCollisionBarrier
-from pink.limits import ConfigurationLimit, VelocityLimit
+from pink.limits import ConfigurationLimit, Limit, VelocityLimit
 from pink.tasks import FrameTask, PostureTask
 
 from teleop.ik.collision_model import build_collision_model, closest_pair
@@ -25,6 +26,22 @@ from teleop.robot.robot_model import TORSO_JOINT_NAMES, load_fixed_urdf_xml
 from teleop.utils import config
 
 logger = logging.getLogger("ik_solver")
+
+
+class JointLockLimit(Limit):
+    """지정한 관절의 IK 변위를 0으로 묶는 QP 등식 제약(부등식 한 쌍)을 만든다."""
+
+    def __init__(self, model: pin.Model, joint_names: list[str]):
+        """model: IK 모델. joint_names: 고정할 관절 이름 목록."""
+        # 고정 관절의 속도 인덱스 → 선택 행렬
+        locked_v_indices = [model.joints[model.getJointId(name)].idx_v for name in joint_names]
+        self._selection = np.eye(model.nv)[locked_v_indices]
+
+    def compute_qp_inequalities(self, configuration, dt: float):
+        """0 <= Δq_locked <= 0 를 G Δq <= h 형식으로 반환한다."""
+        G = np.vstack([self._selection, -self._selection])
+        h = np.zeros(G.shape[0])
+        return G, h
 
 
 class ArmIkSolver:
@@ -42,6 +59,7 @@ class ArmIkSolver:
             side: np.array([idx for name, idx in self._q_index_by_name.items() if name.startswith(f"{side}_arm_")])
             for side in ("left", "right")
         }
+        self._torso_q_indices = np.array([self._q_index_by_name[name] for name in TORSO_JOINT_NAMES])
 
         # 경고 종류별 누적 횟수와 마지막 경고 시각 (경고 요약용)
         self._warn_counts = {}
@@ -100,6 +118,10 @@ class ArmIkSolver:
             ConfigurationLimit(self._ik_model, config_limit_gain=config.IK_CONFIG_LIMIT_GAIN),
             VelocityLimit(self._ik_model),
         ]
+
+        # 토르소 고정: 토르소 관절 변위를 0으로 묶는다
+        if config.IK_LOCK_TORSO:
+            self._limits.append(JointLockLimit(self._ik_model, TORSO_JOINT_NAMES))
         self._barriers = [
             SelfCollisionBarrier(
                 n_collision_pairs=min(config.IK_COLLISION_ACTIVE_PAIRS, len(self._collision_model.collisionPairs)),
@@ -111,7 +133,8 @@ class ArmIkSolver:
         logger.info(
             f"IK(Pink) 구성 완료: nq={self._ik_model.nq}, QP {config.IK_QP_SOLVER}, "
             f"비용 위치 {config.IK_POSITION_COST}·자세 {config.IK_ORIENTATION_COST}·관절 목표 {config.IK_JOINT_TARGET_COST}"
-            f"·자세 유지 {config.IK_POSTURE_COST}, 충돌 쌍 {len(self._collision_model.collisionPairs)}개"
+            f"·자세 유지 {config.IK_POSTURE_COST}, 충돌 쌍 {len(self._collision_model.collisionPairs)}개, "
+            f"토르소 {'고정' if config.IK_LOCK_TORSO else '사용'}"
         )
 
     def solve(self, targets: dict, dt: float | None = None, joint_targets: dict[str, float] | None = None) -> np.ndarray:
@@ -171,6 +194,10 @@ class ArmIkSolver:
 
         # 한 스텝 적분
         q_next = pin.integrate(self._ik_model, self._q_prev, velocity * step_dt)
+
+        # 토르소 고정: QP 허용 오차만큼의 토르소 변위를 버린다
+        if config.IK_LOCK_TORSO:
+            q_next[self._torso_q_indices] = self._q_prev[self._torso_q_indices]
 
         # 비정상(NaN/inf) 결과는 버리고 이전 해 유지
         if not np.all(np.isfinite(q_next)):

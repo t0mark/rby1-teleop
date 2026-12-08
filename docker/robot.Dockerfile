@@ -10,12 +10,13 @@ ARG RBY1_SDK_VERSION=0.9.1
 FROM debian:bookworm-slim
 ARG RBY1_SDK_VERSION
 
-# curl·bzip2: micromamba 설치용 / libusb-1.0-0: pyrealsense2 런타임
+# curl·bzip2: micromamba 설치용 / libusb-1.0-0: pyrealsense2 런타임 / procps: 서비스 프로세스 확인·종료(pgrep·pkill)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     bzip2 \
     libusb-1.0-0 \
+    procps \
     && rm -rf /var/lib/apt/lists/*
 
 # micromamba 정적 바이너리 설치 (/opt/bin/micromamba)

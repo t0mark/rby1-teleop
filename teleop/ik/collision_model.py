@@ -1,7 +1,8 @@
 """자기 충돌 모델: URDF 캡슐 충돌 형상과 손 캡슐로 IK 축소 모델용 pinocchio GeometryModel과 검사 쌍을 만든다.
 
 형상: URDF <collision>의 캡슐(토르소·팔 링크)과, 충돌 형상이 없는 Inspire 손 대신 ee 프레임에 붙인 캡슐(HAND_COLLISION_CAPSULE).
-검사 쌍: 왼팔↔오른팔(arm_1~5·손), 팔(arm_2~5·손)↔토르소. 어깨(arm_0·1)와 토르소는 붙어 있어 검사하지 않는다.
+검사 쌍: 팔(arm_2~5·손)↔토르소, 왼팔(arm_2~5·손)↔오른팔(arm_2~5·손). 어깨(arm_0·1)와 토르소는 붙어 있어 검사하지 않고,
+손끼리 맞댈 수 있게 양쪽 손 영역(arm_5·손)끼리는 검사하지 않는다.
 ready 자세에서 이미 IK_COLLISION_MIN_DISTANCE_M보다 가까운 쌍은 형상 겹침으로 보고 제외한다.
 """
 
@@ -19,8 +20,8 @@ logger = logging.getLogger("collision_model")
 
 # 검사 대상 링크 이름 (손 캡슐은 hand_{side}로 이름 짓는다)
 _TORSO_LINKS = [f"link_torso_{i}" for i in range(6)]
-_ARM_LINKS_VS_ARM = {side: [f"link_{side}_arm_{i}" for i in range(1, 6)] + [f"hand_{side}"] for side in ("left", "right")}
-_ARM_LINKS_VS_TORSO = {side: [f"link_{side}_arm_{i}" for i in range(2, 6)] + [f"hand_{side}"] for side in ("left", "right")}
+_ARM_LINKS = {side: [f"link_{side}_arm_{i}" for i in range(2, 6)] + [f"hand_{side}"] for side in ("left", "right")}
+_HAND_ZONE_LINKS = {side: [f"link_{side}_arm_5", f"hand_{side}"] for side in ("left", "right")}
 
 
 def _origin_to_se3(origin_element) -> pin.SE3:
@@ -47,7 +48,7 @@ def build_collision_model(model: pin.Model, urdf_xml: str, q_ready: np.ndarray) 
     geometry_model = pin.GeometryModel()
 
     # URDF 캡슐 충돌 형상 (검사 대상 링크만, 축소 모델에 프레임이 있는 링크만)
-    target_links = set(_TORSO_LINKS) | {name for names in _ARM_LINKS_VS_ARM.values() for name in names}
+    target_links = set(_TORSO_LINKS) | {name for names in _ARM_LINKS.values() for name in names}
     for link in ET.fromstring(urdf_xml).iter("link"):
         link_name = link.get("name")
         if link_name not in target_links or not model.existFrame(link_name):
@@ -70,16 +71,20 @@ def build_collision_model(model: pin.Model, urdf_xml: str, q_ready: np.ndarray) 
             hand_capsule["radius"], hand_capsule["length"],
         )
 
-    # 검사 쌍 후보: 왼팔↔오른팔, 팔↔토르소
+    # 검사 쌍 후보: 팔·손↔토르소
     names = [geometry_object.name for geometry_object in geometry_model.geometryObjects]
     candidate_pairs = []
-    for left_name in _ARM_LINKS_VS_ARM["left"]:
-        for right_name in _ARM_LINKS_VS_ARM["right"]:
-            candidate_pairs.append((left_name, right_name))
     for side in ("left", "right"):
-        for arm_name in _ARM_LINKS_VS_TORSO[side]:
+        for arm_name in _ARM_LINKS[side]:
             for torso_name in _TORSO_LINKS:
                 candidate_pairs.append((arm_name, torso_name))
+
+    # 검사 쌍 후보: 왼팔·손↔오른팔·손 (손 영역끼리는 제외)
+    for left_name in _ARM_LINKS["left"]:
+        for right_name in _ARM_LINKS["right"]:
+            if left_name in _HAND_ZONE_LINKS["left"] and right_name in _HAND_ZONE_LINKS["right"]:
+                continue
+            candidate_pairs.append((left_name, right_name))
 
     # ready 자세 거리로 겹침 쌍을 걸러 검사 쌍 등록
     geometry_data = pin.GeometryData(geometry_model)
