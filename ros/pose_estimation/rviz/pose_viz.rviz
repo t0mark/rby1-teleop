@@ -53,7 +53,7 @@ Visualization Manager:
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
-    Fixed Frame: camera_link
+    Fixed Frame: rby1/base
     Frame Rate: 30
   Name: root
   Tools:
@@ -64,13 +64,13 @@ Visualization Manager:
     Current:
       Class: rviz_default_plugins/Orbit
       Name: Current View
-      Distance: 5
+      Distance: 4
       Focal Point:
-        X: 2
+        X: 0
         Y: 0.5
-        Z: 0
-      Pitch: 0.4
-      Yaw: 3.6
+        Z: 1
+      Pitch: 0.3
+      Yaw: 0.3
     Saved: ~
 Window Geometry:
   Width: 1400

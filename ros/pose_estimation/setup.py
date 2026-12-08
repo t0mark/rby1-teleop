@@ -17,7 +17,7 @@ setup(
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='airlab',
-    description='WiLoR hand / Multi-HMR whole-body pose estimation and visualization nodes',
+    description='FAH hand / FAB whole-body pose estimation and visualization nodes',
     license='Apache-2.0',
     entry_points={
         'console_scripts': [

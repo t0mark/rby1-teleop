@@ -3,7 +3,7 @@
 <package format="3">
   <name>pose_estimation</name>
   <version>0.1.0</version>
-  <description>WiLoR hand / Multi-HMR whole-body pose estimation and visualization nodes</description>
+  <description>FAH hand / FAB whole-body pose estimation and visualization nodes</description>
   <maintainer email="user@todo.todo">airlab</maintainer>
   <license>Apache-2.0</license>
 

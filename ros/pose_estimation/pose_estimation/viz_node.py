@@ -1,7 +1,12 @@
-"""포즈 시각화 노드: 손(WiLoR)/전신(Multi-HMR SMPL-X) 결과를 RViz 용 2D 오버레이 영상과 3D 마커로 발행한다."""
+"""포즈 시각화 노드: 손(FAH)/전신(FAB MHR70) 결과를 RViz 용 2D 오버레이 영상과 3D 마커로 발행한다.
+
+3D 마커는 카메라 좌표 키포인트를 사람 몸통 좌표계(원점 = 어깨 중앙, x 앞 / y 왼쪽 / z 위, 로봇 base 와 같은 축)로 옮겨
+marker_frame 기준으로 발행한다 (marker_frame 은 rby1_viz.launch 가 로봇 옆에 배치).
+"""
 import time
 
 import cv2
+import numpy as np
 import rclpy
 from builtin_interfaces.msg import Duration
 from cv_bridge import CvBridge
@@ -10,17 +15,22 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import Image
-from std_msgs.msg import ColorRGBA
+from std_msgs.msg import ColorRGBA, Header
 from visualization_msgs.msg import Marker, MarkerArray
 
 from pose_msgs.msg import BodyPoseArray, HandPoseArray
 
-# SMPL-X 몸 22관절 연결 (kinematic tree, 골반 → 다리/척추 → 목/머리, 쇄골 → 어깨 → 팔꿈치 → 손목)
+# MHR70 몸 골격 연결 (다리, 몸통, 팔, 얼굴, 발, 목: fab.metadata.mhr70 skeleton_info 기준 + 목)
 BODY_LINKS = [
-    (0, 1), (0, 2), (0, 3), (1, 4), (2, 5), (3, 6), (4, 7), (5, 8), (6, 9), (7, 10), (8, 11),
-    (9, 12), (9, 13), (9, 14), (12, 15), (13, 16), (14, 17), (16, 18), (17, 19), (18, 20), (19, 21),
+    (13, 11), (11, 9), (14, 12), (12, 10), (9, 10), (5, 9), (6, 10), (5, 6), (5, 7), (6, 8), (7, 62), (8, 41),
+    (1, 2), (0, 1), (0, 2), (1, 3), (2, 4), (13, 15), (13, 16), (13, 17), (14, 18), (14, 19), (14, 20),
+    (5, 69), (6, 69), (69, 0),
 ]
-BODY_JOINT_RANGE = range(0, 22)
+BODY_JOINT_INDICES = list(range(0, 21)) + [41, 62, 69]
+
+# 몸통 좌표계 계산용 MHR70 어깨·엉덩이 인덱스
+MHR70_SHOULDER = {'left': 5, 'right': 6}
+MHR70_HIP = {'left': 9, 'right': 10}
 
 # 손 21점 연결 (손목 → 각 손가락 끝)
 HAND_LINKS = [
@@ -28,19 +38,50 @@ HAND_LINKS = [
     (0, 13), (13, 14), (14, 15), (15, 16), (0, 17), (17, 18), (18, 19), (19, 20),
 ]
 
-# SMPL-X 127관절 중 얼굴 랜드마크 범위
-BODY_FACE_RANGE = range(76, 127)
-
 # 2D 오버레이 색상 (BGR)
 COLOR_BODY = (0, 200, 0)
-COLOR_FACE = (200, 200, 200)
-COLOR_WILOR = {'right': (0, 0, 255), 'left': (255, 128, 0)}
+COLOR_HAND = {'right': (0, 0, 255), 'left': (255, 128, 0)}
 
 # 3D 마커 크기 [m]
 BODY_LINE_WIDTH = 0.02
 BODY_JOINT_SIZE = 0.04
 HAND_LINE_WIDTH = 0.005
 HAND_JOINT_SIZE = 0.01
+
+
+def compute_torso_frame(keypoints_3d):
+    """MHR70 관절(카메라 좌표, N x 3)로 몸통 좌표계 원점(어깨 중앙)과 회전 행렬(열 = x 앞 / y 왼쪽 / z 위)을 구한다."""
+    left_shoulder = keypoints_3d[MHR70_SHOULDER['left']]
+    right_shoulder = keypoints_3d[MHR70_SHOULDER['right']]
+    shoulder_center = (left_shoulder + right_shoulder) / 2
+    pelvis = (keypoints_3d[MHR70_HIP['left']] + keypoints_3d[MHR70_HIP['right']]) / 2
+
+    # y: 오른쪽 어깨 → 왼쪽 어깨, z: 골반 → 어깨 중앙 (y 에 수직), x: 사람 정면
+    y_axis = left_shoulder - right_shoulder
+    y_axis = y_axis / np.linalg.norm(y_axis)
+    up_vector = shoulder_center - pelvis
+    z_axis = up_vector - np.dot(up_vector, y_axis) * y_axis
+    z_axis = z_axis / np.linalg.norm(z_axis)
+    x_axis = np.cross(y_axis, z_axis)
+    return shoulder_center, np.stack([x_axis, y_axis, z_axis], axis=1)
+
+
+def points_to_array(points):
+    """geometry_msgs/Point 목록을 N x 3 배열로 바꾼다."""
+    return np.array([[point.x, point.y, point.z] for point in points], dtype=float)
+
+
+def array_to_points(point_array):
+    """N x 3 배열을 geometry_msgs/Point 목록으로 바꾼다."""
+    return [Point(x=float(x), y=float(y), z=float(z)) for x, y, z in point_array]
+
+
+def copy_header(source_header, frame_id):
+    """시각은 유지하고 좌표계만 바꾼 header 를 만든다."""
+    header = Header()
+    header.stamp = source_header.stamp
+    header.frame_id = frame_id
+    return header
 
 
 class VizNode(Node):
@@ -50,11 +91,12 @@ class VizNode(Node):
         super().__init__('viz_node')
 
         # 파라미터 선언
-        self.declare_parameter('image_topic', '/camera/camera/color/image_raw')
+        self.declare_parameter('image_topic', '/pose/camera/color/image_raw')
         self.declare_parameter('hand_topic', '/pose/hands')
         self.declare_parameter('body_topic', '/pose/bodies')
         self.declare_parameter('overlay_topic', '/pose/overlay')
         self.declare_parameter('marker_topic', '/pose/markers')
+        self.declare_parameter('marker_frame', 'human')
         self.declare_parameter('keypoint_threshold', 0.3)
         self.declare_parameter('max_result_age', 0.5)
         self.declare_parameter('log_interval', 5.0)
@@ -62,6 +104,7 @@ class VizNode(Node):
         self._keypoint_threshold = self.get_parameter('keypoint_threshold').value
         self._max_result_age = self.get_parameter('max_result_age').value
         self._log_interval = self.get_parameter('log_interval').value
+        self._marker_frame = self.get_parameter('marker_frame').value
 
         # 최근 추정 결과 저장소
         self._latest_hands = None
@@ -81,7 +124,7 @@ class VizNode(Node):
         self._overlay_publisher = self.create_publisher(Image, overlay_topic, 10)
         self._marker_publisher = self.create_publisher(MarkerArray, marker_topic, 10)
         self.get_logger().info(f'구독: {image_topic}, {hand_topic}, {body_topic}')
-        self.get_logger().info(f'발행: {overlay_topic} (2D 오버레이), {marker_topic} (3D 마커)')
+        self.get_logger().info(f'발행: {overlay_topic} (2D 오버레이), {marker_topic} (3D 마커, {self._marker_frame} 몸통 좌표계)')
 
         # FPS 표시용 통계
         self._frame_count = 0
@@ -110,7 +153,7 @@ class VizNode(Node):
         for body_pose in body_poses:
             self.draw_body(canvas, body_pose)
         for hand_pose in hand_poses:
-            self.draw_wilor_hand(canvas, hand_pose)
+            self.draw_hand(canvas, hand_pose)
 
         # 상태 텍스트 표시
         self.update_fps()
@@ -135,16 +178,14 @@ class VizNode(Node):
         return result_age <= self._max_result_age
 
     def draw_body(self, canvas, body_pose):
-        """SMPL-X 관절 중 몸 골격과 얼굴 점을 그린다."""
-        points = [(int(point.x), int(point.y)) for point in body_pose.j2d]
+        """MHR70 관절로 몸 골격과 관절점을 그린다."""
+        points = [(int(point.x), int(point.y)) for point in body_pose.keypoints_2d]
         scores = [1.0] * len(points)
 
-        # 몸 골격
+        # 몸 골격과 관절점
         self.draw_links(canvas, points, scores, BODY_LINKS, 0, COLOR_BODY, 2)
-
-        # 얼굴 점
-        for face_index in BODY_FACE_RANGE:
-            cv2.circle(canvas, points[face_index], 1, COLOR_FACE, -1)
+        for joint_index in BODY_JOINT_INDICES:
+            cv2.circle(canvas, points[joint_index], 3, COLOR_BODY, -1)
 
     def draw_links(self, canvas, points, scores, links, index_offset, color, thickness):
         """신뢰도 기준을 넘는 키포인트 쌍만 선으로 잇는다."""
@@ -155,9 +196,9 @@ class VizNode(Node):
                 continue
             cv2.line(canvas, points[start_index], points[end_index], color, thickness)
 
-    def draw_wilor_hand(self, canvas, hand_pose):
-        """WiLoR 손 bbox, 21점 골격, 좌우 라벨을 그린다."""
-        color = COLOR_WILOR.get(hand_pose.side, (255, 255, 255))
+    def draw_hand(self, canvas, hand_pose):
+        """손 bbox, 21점 골격, 좌우 라벨을 그린다."""
+        color = COLOR_HAND.get(hand_pose.side, (255, 255, 255))
         points = [(int(point.x), int(point.y)) for point in hand_pose.keypoints_2d]
 
         # bbox 와 라벨
@@ -175,9 +216,10 @@ class VizNode(Node):
         for point in points:
             cv2.circle(canvas, point, 3, color, -1)
 
-    def build_markers(self, header, body_poses, hand_poses):
-        """전신/손 3D 키포인트를 카메라 광학 좌표계 기준 MarkerArray 로 만든다."""
+    def build_markers(self, image_header, body_poses, hand_poses):
+        """전신/손 3D 키포인트를 대상 사람 몸통 좌표계(marker_frame) 기준 MarkerArray 로 만든다."""
         marker_array = MarkerArray()
+        header = copy_header(image_header, self._marker_frame)
 
         # 이전 프레임 마커 전체 삭제
         clear_marker = Marker()
@@ -185,27 +227,38 @@ class VizNode(Node):
         clear_marker.action = Marker.DELETEALL
         marker_array.markers.append(clear_marker)
 
+        # 대상 사람(첫 번째)이 없으면 몸통 좌표계를 구할 수 없어 삭제만 발행
+        if not body_poses:
+            return marker_array
+        torso_origin, torso_rotation = compute_torso_frame(points_to_array(body_poses[0].keypoints_3d))
+
         # 전신: 몸 골격 + 관절점
         for body_index, body_pose in enumerate(body_poses):
-            points = body_pose.j3d
+            points = self.to_torso_frame(body_pose.keypoints_3d, torso_origin, torso_rotation)
             scores = [1.0] * len(points)
             marker_array.markers.append(self.build_line_marker(
                 header, 'body', body_index, points, scores, BODY_LINKS, 0, COLOR_BODY, BODY_LINE_WIDTH))
             marker_array.markers.append(self.build_joint_marker(
                 header, 'body_joints', body_index,
-                [points[joint_index] for joint_index in BODY_JOINT_RANGE], COLOR_BODY, BODY_JOINT_SIZE))
+                [points[joint_index] for joint_index in BODY_JOINT_INDICES], COLOR_BODY, BODY_JOINT_SIZE))
 
-        # WiLoR 손: 골격 + 관절점
+        # 손: 골격 + 관절점
         for hand_index, hand_pose in enumerate(hand_poses):
-            color = COLOR_WILOR.get(hand_pose.side, (255, 255, 255))
-            all_scores = [1.0] * len(hand_pose.keypoints_3d)
+            color = COLOR_HAND.get(hand_pose.side, (255, 255, 255))
+            hand_points = self.to_torso_frame(hand_pose.keypoints_3d, torso_origin, torso_rotation)
+            all_scores = [1.0] * len(hand_points)
             marker_array.markers.append(self.build_line_marker(
-                header, 'wilor_hand', hand_index, hand_pose.keypoints_3d, all_scores, HAND_LINKS, 0,
+                header, 'hand', hand_index, hand_points, all_scores, HAND_LINKS, 0,
                 color, HAND_LINE_WIDTH))
             marker_array.markers.append(self.build_joint_marker(
-                header, 'wilor_hand_joints', hand_index, hand_pose.keypoints_3d, color, HAND_JOINT_SIZE))
+                header, 'hand_joints', hand_index, hand_points, color, HAND_JOINT_SIZE))
 
         return marker_array
+
+    def to_torso_frame(self, camera_points, torso_origin, torso_rotation):
+        """카메라 좌표 키포인트를 몸통 좌표계 좌표로 바꾼다."""
+        torso_points = (points_to_array(camera_points) - torso_origin) @ torso_rotation
+        return array_to_points(torso_points)
 
     def build_line_marker(self, header, namespace, marker_id, points, scores, links, index_offset, color_bgr, width):
         """신뢰도 기준을 넘는 키포인트 쌍을 LINE_LIST 마커로 만든다."""

@@ -1,13 +1,16 @@
 """텔레옵 리타게팅 노드: 추정된 사람 포즈(/pose/bodies, /pose/hands)를 RBY1 로봇 제어 입력으로 바꿔 발행한다.
 
-  팔:  SMPL-X 손목 위치 + WiLoR 손 회전(몸통 기준) 변화량 → /robot/{left,right}/arm_target (PoseStamped, base)
-  머리: SMPL-X 목·머리 회전 변화량 → /robot/head_target (JointState head_0, head_1)
-  손:  WiLoR 21점 → dex-retargeting → /robot/hand_target (JointState, Inspire 0~1000)
+  팔:  FAB 손목 위치 + FAH 손 회전(몸통 기준) 변화량 → /robot/{left,right}/arm_target (PoseStamped, base)
+  머리: FAB 얼굴 관절(코·귀) 방향 변화량 → /robot/joint_target (JointState head_0, head_1)
+  손:  FAH 21점 → dex-retargeting → /robot/hand_target (JointState, Inspire 0~1000)
+손목 위치·손 회전·머리각은 속도 적응형 필터로 거르고, 팔 위치는 손목이 느릴수록 작은 배율로 따라간다.
+손가락을 쥐거나 펴는 동안에는 그쪽 팔 목표를 고정한다.
 팔/머리는 로봇이 following 상태일 때만 사람 포즈로 보내고, sync_epoch 가 바뀌거나 사람을 놓쳤다 다시 찾으면 그때의 로봇 상태를 새 기준으로 잡는다.
 손은 사람(전신) 검출과 무관하게 보낸다. 로봇이 following 이 아니거나 사람이 안 보이면 팔/머리는 로봇 현재 자세를
 목표로 계속 보내(제자리 유지) 제어 시작 직후·추종 중 팔 목표 끊김으로 제어가 해제되지 않게 한다 (로봇은 제어 중일 때만 손 명령을 손에 전달).
 following 중 대상 사람이 처음 잡히거나 바뀌거나(track_id 변경) 화면에서 사라졌다 다시 잡히면 /robot/ready 를 호출해 로봇을 ready 자세로 돌리고,
 ready 복귀 후 home_pause_duration 동안 제자리 유지한 뒤 추종을 다시 시작한다 (start 복귀 중 처음 잡힌 대상도 같음).
+following 중 추종하던 사람이 human_lost_timeout 넘게 안 보이면 /robot/ready 를 호출해 ready 자세로 돌린다 (정지 시간 없음).
 hand_only 이면 팔/머리는 항상 제자리 유지 목표만 보내고(로봇 제어 유지용) 손만 사람을 따른다.
 """
 import json
@@ -27,9 +30,10 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from pose_msgs.msg import BodyPoseArray, HandPoseArray
-from teleop_retarget.arm_retargeter import SMPLX_WRIST, ArmRetargeter, compute_hand_rotation, compute_torso_frame
+from teleop_retarget.arm_retargeter import MHR70_WRIST, ArmRetargeter, compute_hand_rotation, compute_torso_frame
 from teleop_retarget.hand_retargeter import InspireHandRetargeter
 from teleop_retarget.head_retargeter import HeadRetargeter, compute_head_angles
+from teleop_retarget.motion_filter import RotationMotionFilter, VectorMotionFilter
 
 # 로봇 인터페이스 QoS
 STREAM_QOS = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE,
@@ -42,6 +46,11 @@ LATCHED_QOS = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, durability=Dura
 ARM_SIDES = ('left', 'right')
 HEAD_JOINT_NAMES = ('head_0', 'head_1')
 FOLLOWING_MODE = 'following'
+
+
+def stamp_to_seconds(stamp):
+    """ROS Time 메시지 → 초 단위 실수."""
+    return stamp.sec + stamp.nanosec * 1e-9
 
 
 class TeleopNode(Node):
@@ -61,17 +70,26 @@ class TeleopNode(Node):
         self.declare_parameter('hand_only', False)
         self.declare_parameter('hand_config_path', default_hand_config)
         self.declare_parameter('hand_urdf_dir', os.environ.get('DEX_URDF_DIR', ''))
-        self.declare_parameter('hand_source_frame', 'glove')
         self.declare_parameter('flip_left_thumb_rotate', False)
         self.declare_parameter('arm_position_scale', 1.0)
+        self.declare_parameter('arm_precision_scale', 0.3)
+        self.declare_parameter('arm_slow_speed', 0.08)
+        self.declare_parameter('arm_fast_speed', 0.4)
         self.declare_parameter('arm_max_offset', 0.4)
-        self.declare_parameter('arm_position_filter', [1.0, 5.0, 1.0])
-        self.declare_parameter('arm_rotation_filter', [1.0, 5.0, 1.0])
+        self.declare_parameter('arm_position_min_cutoff', 1.0)
+        self.declare_parameter('arm_position_beta', 6.0)
+        self.declare_parameter('hand_rotation_min_cutoff', 0.5)
+        self.declare_parameter('hand_rotation_beta', 1.0)
+        self.declare_parameter('head_angle_min_cutoff', 1.0)
+        self.declare_parameter('head_angle_beta', 1.0)
+        self.declare_parameter('filter_derivative_cutoff', 1.0)
+        self.declare_parameter('grasp_closure_min_cutoff', 3.0)
+        self.declare_parameter('grasp_speed_threshold', 0.8)
+        self.declare_parameter('grasp_hold_duration', 0.3)
         self.declare_parameter('head_yaw_sign', 1.0)
         self.declare_parameter('head_pitch_sign', 1.0)
         self.declare_parameter('head_yaw_limits', [-0.5, 0.5])
         self.declare_parameter('head_pitch_limits', [-0.3, 0.8])
-        self.declare_parameter('head_filter', [1.0, 2.0, 1.0])
         self.declare_parameter('hand_timeout', 0.3)
         self.declare_parameter('human_lost_timeout', 0.5)
         self.declare_parameter('robot_state_timeout', 0.5)
@@ -83,7 +101,6 @@ class TeleopNode(Node):
         self._enable_head = self.get_parameter('enable_head').value
         self._enable_hand = self.get_parameter('enable_hand').value
         self._hand_only = self.get_parameter('hand_only').value
-        self._hand_source_frame = self.get_parameter('hand_source_frame').value
         self._hand_timeout = self.get_parameter('hand_timeout').value
         self._human_lost_timeout = self.get_parameter('human_lost_timeout').value
         self._home_pause_duration = self.get_parameter('home_pause_duration').value
@@ -99,24 +116,38 @@ class TeleopNode(Node):
                 flip_left_thumb_rotate=self.get_parameter('flip_left_thumb_rotate').value,
                 logger=self.get_logger())
 
-        # 팔 리타게터 (팔마다 동기화 기준 분리)
+        # 팔 리타게터 (팔마다 동기화 기준과 필터 분리)
+        derivative_cutoff = self.get_parameter('filter_derivative_cutoff').value
         self._arm_retargeters = {
             side: ArmRetargeter(
                 side,
+                position_filter=VectorMotionFilter(
+                    self.get_parameter('arm_position_min_cutoff').value,
+                    self.get_parameter('arm_position_beta').value, derivative_cutoff),
+                rotation_filter=RotationMotionFilter(
+                    self.get_parameter('hand_rotation_min_cutoff').value,
+                    self.get_parameter('hand_rotation_beta').value, derivative_cutoff),
+                closure_filter=VectorMotionFilter(
+                    self.get_parameter('grasp_closure_min_cutoff').value, 0.0, derivative_cutoff),
                 position_scale=self.get_parameter('arm_position_scale').value,
+                precision_scale=self.get_parameter('arm_precision_scale').value,
+                slow_speed=self.get_parameter('arm_slow_speed').value,
+                fast_speed=self.get_parameter('arm_fast_speed').value,
                 max_offset=self.get_parameter('arm_max_offset').value,
-                position_filter_params=self.get_parameter('arm_position_filter').value,
-                rotation_filter_params=self.get_parameter('arm_rotation_filter').value,
+                grasp_speed_threshold=self.get_parameter('grasp_speed_threshold').value,
+                grasp_hold_duration=self.get_parameter('grasp_hold_duration').value,
                 logger=self.get_logger())
             for side in ARM_SIDES}
 
         # 머리 리타게터
         self._head_retargeter = HeadRetargeter(
+            angle_filter=VectorMotionFilter(
+                self.get_parameter('head_angle_min_cutoff').value,
+                self.get_parameter('head_angle_beta').value, derivative_cutoff),
             yaw_sign=self.get_parameter('head_yaw_sign').value,
             pitch_sign=self.get_parameter('head_pitch_sign').value,
             yaw_limits=self.get_parameter('head_yaw_limits').value,
             pitch_limits=self.get_parameter('head_pitch_limits').value,
-            filter_params=self.get_parameter('head_filter').value,
             logger=self.get_logger())
 
         # 로봇 상태 (제어 모드, 동기화 번호, 팔/머리 현재값과 수신 시각)
@@ -132,6 +163,9 @@ class TeleopNode(Node):
         # 마지막으로 추종한 대상 사람 ID (바뀌면 로봇을 ready 자세로)
         self._followed_track_id = None
 
+        # 사람 놓침으로 ready 복귀를 이미 요청했는지 (다시 잡히면 해제)
+        self._lost_ready_requested = False
+
         # 대상 변경 후 ready 자세 정지: following 진입 시 정지 시작 예약 여부, 정지 종료 시각
         self._home_pause_pending = False
         self._home_pause_until = 0.0
@@ -146,7 +180,7 @@ class TeleopNode(Node):
         # 로봇 입력 발행
         self._arm_target_publishers = {
             side: self.create_publisher(PoseStamped, f'/robot/{side}/arm_target', STREAM_QOS) for side in ARM_SIDES}
-        self._head_target_publisher = self.create_publisher(JointState, '/robot/head_target', STREAM_QOS)
+        self._joint_target_publisher = self.create_publisher(JointState, '/robot/joint_target', STREAM_QOS)
         self._hand_target_publisher = self.create_publisher(JointState, '/robot/hand_target', QUEUE_QOS)
 
         # 로봇 ready 복귀 서비스 (대상 사람 변경 시 호출)
@@ -165,12 +199,12 @@ class TeleopNode(Node):
         self.create_subscription(BodyPoseArray, body_topic, self.body_callback, 10)
         self.create_subscription(HandPoseArray, hand_topic, self.hand_callback, 10)
 
-        # 사람이 안 보일 때 제자리 유지 목표 발행 주기
+        # 사람 놓침 확인 + 사람이 안 보일 때 제자리 유지 목표 발행 주기
         self.create_timer(1.0 / self.get_parameter('hold_rate').value, self.publish_hold_targets)
 
         self.get_logger().info(
             f'구독: {body_topic}, {hand_topic} → 발행: 팔 {self._enable_arm}, 머리 {self._enable_head}, '
-            f'손 {self._enable_hand} (출처 "{self._hand_source_frame}")'
+            f'손 {self._enable_hand}'
             + (' | 핸드 전용: 팔/머리 제자리 유지' if self._hand_only else ''))
 
     def control_state_callback(self, state_msg):
@@ -211,8 +245,9 @@ class TeleopNode(Node):
                 np.array([joint_positions[joint_name] for joint_name in HEAD_JOINT_NAMES]), time.time())
 
     def hand_callback(self, hand_array_msg):
-        """손 키포인트를 저장하고(팔 회전용), 보이는 손만 Inspire 명령으로 리타게팅해 발행한다."""
+        """손 키포인트를 저장하고(팔 회전용), 보이는 손만 Inspire 명령으로 리타게팅해 발행한다 (쥠 정도는 팔 고정 판단에 전달)."""
         receive_time = time.time()
+        stamp_seconds = stamp_to_seconds(hand_array_msg.header.stamp)
         joint_names = []
         joint_positions = []
         for hand_pose in hand_array_msg.hands:
@@ -222,16 +257,18 @@ class TeleopNode(Node):
             # 손별 6개 명령 (이름: {side}_{관절})
             if self._hand_retargeter:
                 commands = self._hand_retargeter.retarget(hand_pose.side, keypoints_3d)
+                if hand_pose.side in self._arm_retargeters:
+                    self._arm_retargeters[hand_pose.side].update_grasp_state(
+                        self._hand_retargeter.compute_closure(commands), stamp_seconds)
                 joint_names += [f'{hand_pose.side}_{name}' for name in self._hand_retargeter.actuator_names]
                 joint_positions += [float(command) for command in commands]
 
         if not joint_names:
             return
 
-        # 손 목표 발행 (출처 frame_id, stamp 는 입력 영상 시각)
+        # 손 목표 발행 (stamp 는 입력 영상 시각)
         hand_target_msg = JointState()
         hand_target_msg.header.stamp = hand_array_msg.header.stamp
-        hand_target_msg.header.frame_id = self._hand_source_frame
         hand_target_msg.name = joint_names
         hand_target_msg.position = joint_positions
         self._hand_target_publisher.publish(hand_target_msg)
@@ -251,6 +288,7 @@ class TeleopNode(Node):
             self.get_logger().info('사람 추적 재개 → 기준 재설정 예약')
             self._resync_pending = set(ARM_SIDES) | {'head'}
         self._last_body_time = receive_time
+        self._lost_ready_requested = False
 
         # 대상 사람이 처음 잡히거나 바뀌거나 다시 잡히면 로봇 ready 복귀 요청 (이전 기준으로 목표를 내지 않도록 이번 프레임은 건너뜀)
         body_pose = body_array_msg.bodies[0]
@@ -291,13 +329,28 @@ class TeleopNode(Node):
         change_reason = '다시 잡힘' if track_id == self._followed_track_id else '변경'
         self.get_logger().info(f'대상 사람 {change_reason}: ID {self._followed_track_id} → {track_id} → /robot/ready 호출')
         self._followed_track_id = track_id
+        self.request_ready(use_home_pause=True)
+        return True
+
+    def check_human_lost(self):
+        """following 중 추종하던 사람이 human_lost_timeout 넘게 안 보이면 /robot/ready 를 한 번 호출한다 (정지 시간 없음)."""
+        if self._control_mode != FOLLOWING_MODE or self._hand_only or self._lost_ready_requested:
+            return
+        if self._last_body_time == 0.0 or time.time() - self._last_body_time <= self._human_lost_timeout:
+            return
+
+        self.get_logger().info(f'대상 사람 놓침: ID {self._followed_track_id} → /robot/ready 호출')
+        self._lost_ready_requested = True
+        self.request_ready(use_home_pause=False)
+
+    def request_ready(self, use_home_pause):
+        """/robot/ready 를 비동기 호출한다 (use_home_pause 면 복귀 후 following 진입 시 정지 예약)."""
         if not self._ready_client.service_is_ready():
             self.get_logger().warn('/robot/ready 서비스 없음 → ready 복귀 생략')
-            return True
-        self._home_pause_pending = True
+            return
+        self._home_pause_pending = use_home_pause
         ready_future = self._ready_client.call_async(Trigger.Request())
         ready_future.add_done_callback(self.ready_response_callback)
-        return True
 
     def ready_response_callback(self, ready_future):
         """/robot/ready 응답을 로그로 남긴다."""
@@ -318,15 +371,15 @@ class TeleopNode(Node):
 
     def publish_arm_targets(self, stamp, body_pose, receive_time):
         """몸통 기준 손목 위치/손 회전 → 좌/우 팔 끝단 목표 포즈를 발행한다."""
-        joints_3d = np.array([[point.x, point.y, point.z] for point in body_pose.j3d])
+        stamp_seconds = stamp_to_seconds(stamp)
+        joints_3d = np.array([[point.x, point.y, point.z] for point in body_pose.keypoints_3d])
         torso_origin, torso_rotation = compute_torso_frame(joints_3d)
-        image_time = stamp.sec + stamp.nanosec * 1e-9
 
         for side in ARM_SIDES:
             arm_retargeter = self._arm_retargeters[side]
 
             # 사람 손목 위치 (몸통 기준)
-            wrist_position = torso_rotation.T @ (joints_3d[SMPLX_WRIST[side]] - torso_origin)
+            wrist_position = torso_rotation.T @ (joints_3d[MHR70_WRIST[side]] - torso_origin)
 
             # 손 회전 (몸통 기준, 최근 손 검출이 없으면 None → 회전 기준 비움)
             hand_rotation = None
@@ -342,11 +395,12 @@ class TeleopNode(Node):
                 if arm_state is None or receive_time - arm_state[2] > self._robot_state_timeout:
                     self.get_logger().warn(f'[{side}] 로봇 arm_state 대기 중', throttle_duration_sec=2.0)
                     continue
-                arm_retargeter.reset_reference(arm_state[0], arm_state[1], wrist_position, image_time)
+                arm_retargeter.reset_reference(arm_state[0], arm_state[1], wrist_position, stamp_seconds)
                 self._resync_pending.discard(side)
 
             # 팔 목표 발행 (base 기준)
-            target_position, target_quaternion = arm_retargeter.compute_target(wrist_position, hand_rotation, image_time)
+            target_position, target_quaternion = arm_retargeter.compute_target(
+                wrist_position, hand_rotation, stamp_seconds)
             arm_target_msg = PoseStamped()
             arm_target_msg.header.stamp = stamp
             arm_target_msg.header.frame_id = 'base'
@@ -359,29 +413,33 @@ class TeleopNode(Node):
             self._publish_counts['arm'] += 1
 
     def publish_head_target(self, stamp, body_pose, receive_time):
-        """SMPL-X 머리 회전 → 로봇 head_0(yaw), head_1(pitch) 목표를 발행한다."""
-        human_head_angles = compute_head_angles(body_pose.rotvec)
-        image_time = stamp.sec + stamp.nanosec * 1e-9
+        """FAB 얼굴 관절 머리 방향 → 로봇 head_0(yaw), head_1(pitch) 목표를 발행한다."""
+        stamp_seconds = stamp_to_seconds(stamp)
+        joints_3d = np.array([[point.x, point.y, point.z] for point in body_pose.keypoints_3d])
+        human_head_angles = compute_head_angles(joints_3d)
 
         # 기준 재설정 (최근 로봇 머리 관절값이 있어야 함)
         if 'head' in self._resync_pending:
             if self._robot_head_state is None or receive_time - self._robot_head_state[1] > self._robot_state_timeout:
                 self.get_logger().warn('로봇 머리 joint_states 대기 중', throttle_duration_sec=2.0)
                 return
-            self._head_retargeter.reset_reference(self._robot_head_state[0], human_head_angles, image_time)
+            self._head_retargeter.reset_reference(self._robot_head_state[0], human_head_angles, stamp_seconds)
             self._resync_pending.discard('head')
 
         # 머리 목표 발행
-        head_angles = self._head_retargeter.compute_target(human_head_angles, image_time)
+        head_angles = self._head_retargeter.compute_target(human_head_angles, stamp_seconds)
         head_target_msg = JointState()
         head_target_msg.header.stamp = stamp
         head_target_msg.name = list(HEAD_JOINT_NAMES)
         head_target_msg.position = [float(angle) for angle in head_angles]
-        self._head_target_publisher.publish(head_target_msg)
+        self._joint_target_publisher.publish(head_target_msg)
         self._publish_counts['head'] += 1
 
     def publish_hold_targets(self):
         """사람 포즈로 목표를 못 보내는 동안(대기·복귀·ready 정지 중, 사람 미검출) 로봇 현재 팔/머리 자세를 목표로 보낸다 (제자리 유지)."""
+        # 사람 놓침이면 ready 복귀 요청
+        self.check_human_lost()
+
         now = time.time()
         is_body_tracked = now - self._last_body_time <= self._human_lost_timeout
         if self._control_mode == FOLLOWING_MODE and is_body_tracked and not self.is_home_paused and not self._hand_only:
@@ -410,7 +468,7 @@ class TeleopNode(Node):
             head_target_msg.header.stamp = stamp
             head_target_msg.name = list(HEAD_JOINT_NAMES)
             head_target_msg.position = [float(angle) for angle in self._robot_head_state[0]]
-            self._head_target_publisher.publish(head_target_msg)
+            self._joint_target_publisher.publish(head_target_msg)
 
         # 사람이 다시 보이면 그때 로봇 자세를 새 기준으로
         self._resync_pending = set(ARM_SIDES) | {'head'}

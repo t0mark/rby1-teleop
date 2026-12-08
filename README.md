@@ -3,8 +3,8 @@
 RealSense 카메라 영상으로 사람의 전신·손 자세를 추정해 RB-Y1 로봇(팔·머리·Inspire 손)을 원격 조종하는 ROS 2 (Jazzy) 파이프라인.
 
 ```
-RealSense ─▶ pose (Multi-HMR 전신 + WiLoR 손) ─▶ teleop_retarget ─▶ 로봇 PC (vr-teleop)
-                                    └──────▶ viz (RViz)
+RealSense ─▶ pose (FAB 전신 + FAH 손) ─▶ teleop_retarget ─▶ 로봇 PC (robot_control)
+                         └──────▶ viz (RViz)
 ```
 
 ## 폴더 구조
@@ -12,19 +12,19 @@ RealSense ─▶ pose (Multi-HMR 전신 + WiLoR 손) ─▶ teleop_retarget ─�
 ```
 vision_teleop/
 ├── docker/
-│   ├── compose.yml          # utils, pose 컨테이너 정의
+│   ├── compose.yml          # utils, pose, robot(dev) 컨테이너 정의
 │   ├── fastdds_lan.xml      # 로봇 PC 유선 통신용 DDS 프로필
-│   ├── pose/Dockerfile      # GPU 추론 (Multi-HMR, WiLoR, 리타게팅)
+│   ├── pose/Dockerfile      # GPU 추론 (FAB, FAH, 리타게팅)
 │   └── utils/Dockerfile     # RealSense, RViz, 서비스 호출
 ├── ros/
 │   ├── pose_estimation/     # 카메라·포즈 추정·시각화 노드
 │   ├── pose_msgs/           # BodyPose, HandPose 메시지
 │   ├── teleop_retarget/     # 팔·머리·손 리타게팅 노드
-│   └── rby1_description/    # RB-Y1 URDF·메시
+│   └── rby1_description/    # RB-Y1 URDF·메시, 로봇 관절 상태 중계
 ├── scripts/                 # 실행·종료·네트워크 설정 스크립트
-├── src/                     # Multi-HMR, WiLoR, dex-urdf 소스
-├── reference/               # 참고 코드 (vr-teleop 등)
-├── checkpoints/             # 모델 가중치 (git 제외, Hugging Face에서 받음)
+├── src/                     # FAB, FAH, dex-urdf 소스
+├── reference/               # 참고 코드 (robot_control: 로봇 PC 제어 코드, dev 모드에서 사용)
+├── checkpoints/             # 모델 가중치 (git 제외)
 └── logs/                    # 실행 로그 (git 제외)
 ```
 
@@ -35,6 +35,8 @@ vision_teleop/
 - Ubuntu + NVIDIA GPU, NVIDIA 드라이버
 - Docker, Docker Compose, NVIDIA Container Toolkit
 - Hugging Face CLI (`pip install -U huggingface_hub`)
+- Hugging Face 계정 ([SAM 3D Body](https://huggingface.co/facebook/sam-3d-body-dinov3) 라이선스 동의 필요)
+- MANO 계정 ([mano.is.tue.mpg.de](https://mano.is.tue.mpg.de))
 
 ### 2. 코드 받기
 
@@ -43,51 +45,91 @@ git clone -b vision https://github.com/t0mark/<저장소 이름>.git vision_tele
 cd vision_teleop
 ```
 
-### 3. 가중치 받기
-
-가중치는 private 저장소 [t0mark/rby1-teleop](https://huggingface.co/t0mark/rby1-teleop)에 있습니다. 접근 권한이 있는 계정으로 로그인한 뒤 받습니다.
-
-```bash
-hf auth login
-hf download t0mark/rby1-teleop --local-dir checkpoints
-```
-
-받은 뒤 구조는 아래와 같아야 합니다. `src/WiLoR/pretrained_models/`, `src/WiLoR/mano_data/`는 이 폴더를 가리키는 상대 경로 심볼릭 링크라서 따로 손댈 필요가 없습니다.
-
-```
-checkpoints/
-├── wilor/        wilor_final.ckpt, detector.pt, MANO_RIGHT.pkl
-├── multihmr/     multiHMR_672_{S,B,L}.pt, smpl_mean_params.npz, smplx/SMPLX_NEUTRAL.npz
-└── torch_hub/    DINOv2 백본 코드 (오프라인 실행용)
-```
-
-> MANO·SMPL-X 파일은 라이선스상 재배포가 금지돼 있습니다. 저장소를 public으로 바꾸지 마세요.
-
-### 4. 로봇 PC 유선 연결 (1회)
-
-로봇 PC(`10.42.0.1`)와 유선으로 연결하고 호스트에 고정 IP `10.42.0.2`와 UDP 버퍼를 설정합니다.
-
-```bash
-ip -br link                                   # 유선 포트 이름 확인
-sudo scripts/setup_robot_lan.sh <유선 포트 이름>
-```
-
-### 5. 이미지 빌드
+### 3. 이미지 빌드, 컨테이너 기동
 
 ```bash
 docker compose -f docker/compose.yml build
+docker compose -f docker/compose.yml up -d utils pose
 ```
+
+### 4. 가중치 받기
+
+가중치는 private 저장소 [t0mark/rby1-teleop](https://huggingface.co/t0mark/rby1-teleop)에 있습니다. 접근 권한이 있는 계정으로 로그인한 뒤 받고, FAH가 FAB의 SAM 3D Body 폴더를 쓰도록 링크를 만듭니다.
+
+```bash
+hf auth login
+hf download t0mark/rby1-teleop --include "fab/*" --include "fah/*" --local-dir checkpoints
+ln -s ../fab/sam-3d-body-dinov3 checkpoints/fah/sam-3d-body-dinov3
+```
+
+저장소 권한이 없으면 공식 배포처에서 직접 받습니다. pose 컨테이너 안에서 받으며, `checkpoints/`는 컨테이너의 `/workspace/checkpoints`로 마운트돼 있습니다.
+
+```bash
+docker exec -it airlab_hw_pose bash
+cd /workspace/checkpoints
+
+# FAB(전신)·FAH(손) 가중치
+hf download noahcao/FAB --include "fab-l/*" --include "fab-s/*" --include "shared/*" \
+    --include SHA256SUMS --include LICENSE --local-dir fab/weights
+hf download noahcao/FAH --include "fah/*" --include "fah-s/*" --include "shared/*" \
+    --include SHA256SUMS --include LICENSE --local-dir fah/weights
+
+# SAM 3D Body 설정 + MHR 모델 (FAB·FAH 공용, 라이선스 동의 후 로그인)
+hf auth login
+python -c "import fab; fab.download_sam3d()"
+ln -s ../fab/sam-3d-body-dinov3 fah/sam-3d-body-dinov3
+```
+
+MANO는 사이트에서 `mano_v1_2.zip`을 받아 `checkpoints/`에 둔 뒤 FAH 형식으로 변환합니다. 변환 후 원본은 지워도 됩니다.
+
+```bash
+# (컨테이너 안, /workspace/checkpoints)
+unzip mano_v1_2.zip
+python /workspace/src/FAH/bench/convert_mano.py mano_v1_2/models fah/mano
+rm -rf mano_v1_2 mano_v1_2.zip
+```
+
+받은 뒤 구조는 아래와 같아야 합니다.
+
+```
+checkpoints/
+├── fab/
+│   ├── weights/              fab-l, fab-s, shared
+│   └── sam-3d-body-dinov3/   model_config.yaml, assets/mhr_model.pt
+├── fah/
+│   ├── weights/              fah, fah-s, shared
+│   ├── sam-3d-body-dinov3 -> ../fab/sam-3d-body-dinov3
+│   └── mano/                 MANO_LEFT.pkl, MANO_RIGHT.pkl
+└── torch_compile_cache/      첫 실행 시 자동 생성
+```
+
+> MANO·SAM 3D Body 파일은 라이선스상 재배포가 금지돼 있습니다. 공개 저장소에 올리지 마세요.
+
+### 5. 로봇 PC 네트워크 설정 (1회)
+
+이 PC와 로봇 PC(`rby1.local`, `192.168.0.6`)를 같은 공유기 대역(`192.168.0.0/24`)에 연결한 뒤 UDP 버퍼를 설정하고 연결을 확인합니다.
+
+```bash
+sudo scripts/setup_robot_lan.sh
+```
+
+`docker/fastdds_lan.xml`의 화이트리스트는 주소 대신 랜 포트 이름(`enp4s0`)으로 지정돼 있어 DHCP 주소가 바뀌어도 동작합니다. 다른 PC에서는 `ip -br link`로 포트 이름을 확인해 바꿔야 합니다.
 
 ## 실행
 
 | 명령 | 동작 |
 |---|---|
-| `scripts/run_teleop.sh` | 전체 파이프라인 실행 + 로그 출력. Ctrl+C나 창 닫기로 종료 |
-| `scripts/run_hand.sh` | 팔·머리는 ready 자세로 고정하고 손만 따라감 |
-| `scripts/start_pose.sh [--hand-only]` | 노드를 백그라운드로 실행 |
+| `scripts/run_teleop.sh [--hand-only] [--dev]` | 전체 파이프라인 실행 + 로그 출력. Ctrl+C나 창 닫기로 종료 |
+| `scripts/run_hand.sh` | `run_teleop.sh --hand-only`와 같음 |
+| `scripts/start_pose.sh [--hand-only] [--dev]` | 노드를 백그라운드로 실행 |
 | `scripts/stop_pose.sh` | 로봇 제어 해제(`/robot/stop`) 후 노드 종료 (컨테이너는 유지) |
 
-`start_pose.sh`는 컨테이너를 띄우고 ROS 패키지 빌드를 기다린 뒤, pose 노드 준비가 끝나면 로봇 PC에 `/robot/start`를 호출합니다. 실행 로그는 `logs/<날짜_시간>/`에 노드별로 저장됩니다.
+| 옵션 | 동작 |
+|---|---|
+| `--hand-only` | 팔·머리는 ready 자세로 고정하고 손만 따라감 |
+| `--dev` | 실제 로봇 대신 이 PC의 `robot` 컨테이너에서 robot_control을 시뮬 로봇·손(`TELEOP_MODE=dev`)으로 실행 |
+
+`start_pose.sh`는 컨테이너를 띄우고 ROS 패키지 빌드를 기다린 뒤, pose 노드 준비가 끝나면 `/robot/start`를 호출합니다. teleop 로그에 제어 상태 전이가 없으면 다시 요청합니다. 실행 로그는 `logs/<날짜_시간>/`에 노드별로 저장됩니다.
 
 컨테이너까지 내리려면:
 
@@ -101,14 +143,27 @@ docker compose -f docker/compose.yml down
 |---|---|---|---|
 | utils | `airlab_hw_utils` | `t0mark251/utils` | RealSense 카메라, viz, RViz, 서비스 호출 |
 | pose | `airlab_hw_pose` | `t0mark251/pose` | 포즈 추정(GPU), 리타게팅 |
+| robot | `airlab_hw_robot` | `t0mark251/rby1-web-teleop-robot` | `--dev` 전용, robot_control 시뮬 로봇·손 |
 
-- 두 컨테이너 모두 `network_mode: host`, `ROS_DOMAIN_ID=0`, Fast DDS(`docker/fastdds_lan.xml`)를 씁니다.
-- 시작할 때 마운트된 `ros/`를 컨테이너 안 `/root/ros_ws`에 빌드합니다.
-- `torch.compile` 캐시는 `checkpoints/torch_compile_cache/`에 저장됩니다. 새 PC에서 처음 실행하면 다시 만들어지느라 준비가 오래 걸립니다.
+- 모든 컨테이너가 `network_mode: host`, `ROS_DOMAIN_ID=0`, Fast DDS(`docker/fastdds_lan.xml`)를 씁니다.
+- utils·pose는 시작할 때 마운트된 `ros/`를 컨테이너 안 `/root/ros_ws`에 빌드합니다.
+- `torch.compile` 캐시는 `checkpoints/torch_compile_cache/`에 저장됩니다. 처음 실행하면 FAB 컴파일에 2분가량 걸리고, 이후에는 약 40초면 준비됩니다.
+
+## ROS 인터페이스
+
+| 이름 | 타입 | 설명 |
+|---|---|---|
+| `/pose/camera/color/image_raw` | `sensor_msgs/Image` | 포즈 추정용 RealSense 컬러 영상 (640x480) |
+| `/pose/bodies` | `pose_msgs/BodyPoseArray` | 대상 1명 전신, MHR70 관절 70점 3D·2D (카메라 좌표 [m]) |
+| `/pose/hands` | `pose_msgs/HandPoseArray` | 좌/우 손 21점 3D·2D (카메라 좌표 [m]) |
+| `/robot/{left,right}/arm_target` | `geometry_msgs/PoseStamped` | 팔 끝 목표 자세 |
+| `/robot/joint_target` | `sensor_msgs/JointState` | 머리 관절 목표 |
+| `/robot/hand_target` | `sensor_msgs/JointState` | Inspire 손 관절 목표 |
+| `/robot/start`, `/robot/stop`, `/robot/ready` | `std_srvs/Trigger` | 로봇 제어 시작·해제·ready 자세 복귀 |
 
 ## 문제 해결
 
-- **pose 노드 준비 실패**: `logs/<최신>/pose.log`를 확인합니다. 가중치 경로가 비어 있지 않은지 먼저 봅니다.
-- **`MANO_RIGHT.pkl` 없음 경고**: 손 추론을 빼고 전신만 실행됩니다. 3단계 가중치 다운로드를 확인합니다.
-- **`/robot/start` 호출 실패**: 로봇 PC 서비스가 떠 있는지, `ping 10.42.0.1`이 되는지 확인합니다.
+- **pose 노드 준비 실패**: `logs/<최신>/pose.log`를 확인합니다. `checkpoints/fab`, `checkpoints/fah` 구조가 위와 같은지 먼저 봅니다.
+- **`MANO_RIGHT.pkl` 없음 경고**: 손 추론을 빼고 전신만 실행됩니다. `checkpoints/fah/mano/`를 확인합니다.
+- **`/robot/start` 호출 실패**: 로봇 PC 서비스가 떠 있는지, `ping rby1.local`이 되는지, `docker/fastdds_lan.xml`의 포트 이름이 `ip -br link`의 랜 포트와 같은지 확인합니다. `--dev`라면 `logs/<최신>/robot.log`를 봅니다.
 - **RViz 창이 안 뜸**: 호스트에서 `xhost +local:docker`를 실행합니다(`start_pose.sh`가 자동으로 실행함).

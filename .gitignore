@@ -2,3 +2,4 @@ checkpoints/
 _tmp/
 logs/
 __pycache__/
+*.pyc

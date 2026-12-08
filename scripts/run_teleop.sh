@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 전체 파이프라인(camera+viz, pose, teleop)을 실행하고 로그를 보여준다. 창을 닫거나 Ctrl+C 하면 노드를 종료한다.
-# 옵션은 start_pose.sh 로 그대로 전달한다 (예: --hand-only).
+# 옵션은 start_pose.sh 로 그대로 전달한다 (예: --hand-only, --dev).
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

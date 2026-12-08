@@ -16,4 +16,5 @@ retargeting:
   # MediaPipe/MANO 21점: 0 손목, 4 엄지끝, 5/9/13/17 MCP, 8/12/16/20 손끝
   target_link_human_indices: [ [ 0, 5, 9, 13, 17 ], [ 4, 8, 12, 16, 20 ] ]
 
-  low_pass_alpha: 0.2
+  # 저역통과 필터 끔 (음수면 dex-retargeting 이 필터를 만들지 않음)
+  low_pass_alpha: -1

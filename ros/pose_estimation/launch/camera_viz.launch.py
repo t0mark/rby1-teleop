@@ -9,11 +9,12 @@ from launch_ros.actions import Node
 
 
 def generate_launch_description():
-    # RealSense 컬러 영상만 사용
+    # 포즈 추정용 RealSense 컬러 영상만 사용 (/pose/camera/color/..., 로봇 시점 카메라와 구분)
     realsense_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(get_package_share_directory('realsense2_camera'), 'launch', 'rs_launch.py')),
         launch_arguments={
+            'camera_namespace': 'pose',
             'rgb_camera.color_profile': '640,480,60',
             'enable_color': 'true',
             'enable_depth': 'false',

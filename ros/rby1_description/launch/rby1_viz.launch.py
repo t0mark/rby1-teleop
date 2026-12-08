@@ -1,4 +1,4 @@
-"""RBY1 로봇 모델 시각화: 로봇 측정 관절 상태 → robot_state_publisher(TF, rby1/ 접두사) + 카메라 기준 로봇 배치 정적 TF."""
+"""RBY1 로봇 모델 시각화: 로봇 관절 상태 → robot_state_publisher(TF, rby1/ 접두사) + 로봇 옆 사람 몸통 좌표계(human) 배치 정적 TF."""
 import os
 
 from ament_index_python.packages import get_package_share_directory
@@ -9,12 +9,11 @@ from launch_ros.actions import Node
 
 
 def generate_launch_description():
-    # 로봇 배치 인자 (camera_link 기준 rby1/base 위치 [m], yaw [rad], 기본: 카메라 앞 2 m, 왼쪽 1 m, 카메라를 바라봄)
+    # 사람 배치 인자 (rby1/base 기준 사람 어깨 중앙 위치 [m], 기본: ready 자세 로봇 어깨 높이, 로봇 왼쪽 1 m)
     placement_args = [
-        DeclareLaunchArgument('robot_x', default_value='2.0'),
-        DeclareLaunchArgument('robot_y', default_value='1.0'),
-        DeclareLaunchArgument('robot_z', default_value='-1.0'),
-        DeclareLaunchArgument('robot_yaw', default_value='3.14159'),
+        DeclareLaunchArgument('human_x', default_value='0.13'),
+        DeclareLaunchArgument('human_y', default_value='1.0'),
+        DeclareLaunchArgument('human_z', default_value='1.28'),
     ]
 
     # URDF 로드
@@ -33,11 +32,11 @@ def generate_launch_description():
         namespace='rby1', output='screen',
         parameters=[{'robot_description': robot_description, 'frame_prefix': 'rby1/'}])
 
-    # 카메라 기준 로봇 배치
+    # 사람 몸통 좌표계를 로봇 base 와 같은 축 방향으로 옆에 배치 (어깨 중앙 높이 맞춤)
     placement_tf = Node(
-        package='tf2_ros', executable='static_transform_publisher', name='rby1_placement_tf', output='screen',
-        arguments=['--x', LaunchConfiguration('robot_x'), '--y', LaunchConfiguration('robot_y'),
-                   '--z', LaunchConfiguration('robot_z'), '--yaw', LaunchConfiguration('robot_yaw'),
-                   '--frame-id', 'camera_link', '--child-frame-id', 'rby1/base'])
+        package='tf2_ros', executable='static_transform_publisher', name='human_placement_tf', output='screen',
+        arguments=['--x', LaunchConfiguration('human_x'), '--y', LaunchConfiguration('human_y'),
+                   '--z', LaunchConfiguration('human_z'),
+                   '--frame-id', 'rby1/base', '--child-frame-id', 'human'])
 
     return LaunchDescription(placement_args + [joint_state_node, robot_state_publisher, placement_tf])

@@ -1,31 +1,17 @@
-# 사람 한 명의 전신 포즈 (Multi-HMR 출력 그대로, SMPL-X / 손은 HandPose 로 별도 발행)
+# 사람 한 명의 전신 포즈 (FAB 출력, MHR70 관절 / 손은 HandPose 로 별도 발행)
 
 # 추적 ID (프레임 간 동일 인물 유지)
 int32 track_id
 
-# 사람 검출 신뢰도 (Multi-HMR scores)
+# 사람 검출 신뢰도
 float32 score
 
-# 대표점(머리) 2D 위치 (원본 영상 픽셀 x, y / z = 0)
-geometry_msgs/Point loc
+# 사람 3D 위치 (FAB cam_t, 카메라 광학 좌표계 [m])
+geometry_msgs/Point cam_t
 
-# 대표점(머리) 3D 위치 (카메라 광학 좌표계 [m])
-geometry_msgs/Point transl
+# MHR70 관절 70점 3D (카메라 광학 좌표계 [m], fab.metadata.mhr70 순서: 0 코, 1-4 눈·귀, 5-6 어깨, 7-8 팔꿈치,
+#                    9-10 엉덩이, 41 오른손목, 62 왼손목, 69 목)
+geometry_msgs/Point[] keypoints_3d
 
-# 골반 3D 위치 (카메라 광학 좌표계 [m])
-geometry_msgs/Point transl_pelvis
-
-# SMPL-X 관절 회전 axis-angle 53x3 (global_orient, body 21, 왼손 15, 오른손 15, jaw 순서, 평탄화)
-float32[] rotvec
-
-# SMPL-X 표정 계수 (10)
-float32[] expression
-
-# SMPL-X 체형 계수 betas (10)
-float32[] shape
-
-# SMPL-X 관절 127점 3D (카메라 광학 좌표계 [m], smplx.joint_names.JOINT_NAMES 순서)
-geometry_msgs/Point[] j3d
-
-# SMPL-X 관절 127점 2D (원본 영상 픽셀 x, y / z = 0)
-geometry_msgs/Point[] j2d
+# MHR70 관절 70점 2D (원본 영상 픽셀 x, y / z = 0)
+geometry_msgs/Point[] keypoints_2d
