@@ -143,7 +143,7 @@ sudo scripts/setup_robot_lan.sh
 
 | 옵션 | 동작 |
 |---|---|
-| `--dev` | 실제 로봇 대신 이 PC의 `robot` 컨테이너에서 robot_control을 시뮬 로봇·손(`TELEOP_MODE=dev`)으로 실행 |
+| `--dev` | 실제 로봇 대신 이 PC의 `robot` 컨테이너에서 robot_control을 시뮬 로봇·손(`TELEOP_MODE=dev`)으로 실행. LAN의 실제 로봇 PC와 섞이지 않도록 `ROS_DOMAIN_ID=1`로 실행 |
 
 `run_*.sh`는 컨테이너를 띄우고 ROS 패키지 빌드를 기다린 뒤, pose 노드 준비가 끝나면 `/robot/start`를 호출합니다. teleop 로그에 제어 상태 전이가 없으면 다시 요청하고, 이후 로그를 실시간으로 보여 줍니다. 실행 중 `s` 키로 `/robot/start`, `x` 키로 `/robot/stop`(제어 해제, 노드 유지)을 호출합니다. Ctrl+C나 창 닫기로 `/robot/stop` 호출 후 노드를 종료합니다(컨테이너는 유지). 다른 `run_*.sh`가 실행 중이면 시작하지 않습니다. 실행 로그는 `logs/<날짜_시간>/`에 노드별로 저장됩니다.
 
@@ -161,7 +161,7 @@ docker compose -f docker/compose.yml down
 | pose | `airlab_hw_pose` | `t0mark251/pose` | 포즈 추정(GPU), 리타게팅 |
 | robot | `airlab_hw_robot` | `t0mark251/rby1-web-teleop-robot` | `--dev` 전용, robot_control 시뮬 로봇·손 (코드는 이미지에 포함, robot_control 저장소에서 빌드) |
 
-- 모든 컨테이너가 `network_mode: host`, `ROS_DOMAIN_ID=0`, Fast DDS(`docker/fastdds_lan.xml`)를 씁니다.
+- 모든 컨테이너가 `network_mode: host`, `ROS_DOMAIN_ID=0`, Fast DDS(`docker/fastdds_lan.xml`)를 씁니다. `--dev` 실행 노드만 `ROS_DOMAIN_ID=1`을 씁니다.
 - utils·pose는 시작할 때 마운트된 `ros/`를 컨테이너 안 `/root/ros_ws`에 빌드합니다.
 - pose는 `src/`를 마운트하고 FAB·FAH·retarget을 편집 모드(pip -e)로 설치해 두므로 `src/` 수정은 노드 재시작만으로 반영됩니다.
 - utils도 viz 노드의 몸통 좌표계 계산을 위해 `src/retarget`을 마운트하고 편집 모드로 설치해 둡니다.

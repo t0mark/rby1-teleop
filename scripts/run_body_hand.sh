@@ -21,6 +21,14 @@ for option in "$@"; do
     esac
 done
 
+# ROS 도메인: dev 모드는 LAN 의 실제 로봇 PC 와 토픽·서비스가 섞이지 않도록 분리
+LAN_ROS_DOMAIN_ID=0
+DEV_ROS_DOMAIN_ID=1
+RUN_ROS_DOMAIN_ID=${LAN_ROS_DOMAIN_ID}
+if [[ "${DEV_MODE}" == true ]]; then
+    RUN_ROS_DOMAIN_ID=${DEV_ROS_DOMAIN_ID}
+fi
+
 # 경로 설정 (스크립트 위치 기준)
 SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}" .sh)"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -85,7 +93,7 @@ fail() {
 call_robot_service() {
     local service_name=$1
     log "로봇 제어 요청 (/robot/${service_name})"
-    if service_response=$(docker exec "${SERVICE_CONTAINER}" bash -c \
+    if service_response=$(docker exec -e ROS_DOMAIN_ID="${RUN_ROS_DOMAIN_ID}" "${SERVICE_CONTAINER}" bash -c \
             "source /opt/ros/jazzy/setup.bash && timeout ${SERVICE_TIMEOUT_SEC} ros2 service call /robot/${service_name} std_srvs/srv/Trigger" 2>&1); then
         log "응답: $(echo "${service_response}" | grep -o 'success=[^)]*' | tail -1)"
     else
@@ -137,7 +145,7 @@ stop_nodes() {
     done
 }
 
-log "실행 모드: ${MODE_NAME}"
+log "실행 모드: ${MODE_NAME}, ROS_DOMAIN_ID ${RUN_ROS_DOMAIN_ID}"
 
 # 컨테이너에서 viz 창을 띄울 수 있도록 X 접근 허용
 if command -v xhost >/dev/null 2>&1; then
@@ -147,7 +155,7 @@ fi
 # 컨테이너 기동 (이미 떠 있으면 유지, dev 모드면 시뮬 로봇 컨테이너 포함)
 COMPOSE_SERVICES=(utils pose)
 if [[ "${DEV_MODE}" == true ]]; then
-    log "dev 모드: 실제 로봇 대신 robot_control dev(시뮬 로봇·손) 사용 (로봇 PC robot 서비스는 꺼 둘 것)"
+    log "dev 모드: 실제 로봇 대신 robot_control dev(시뮬 로봇·손) 사용"
     COMPOSE_SERVICES+=(robot)
 fi
 log "컨테이너 기동: ${COMPOSE_SERVICES[*]}"
@@ -172,7 +180,7 @@ mkdir -p "${LOG_DIR}"
 if [[ "${DEV_MODE}" == true ]]; then
     for robot_service in "${ROBOT_SERVICES[@]}"; do
         log_file="${LOG_DIR}/${robot_service}.log"
-        nohup docker exec -e PYTHONUNBUFFERED=1 "${ROBOT_CONTAINER}" \
+        nohup docker exec -e PYTHONUNBUFFERED=1 -e ROS_DOMAIN_ID="${RUN_ROS_DOMAIN_ID}" "${ROBOT_CONTAINER}" \
             /ros_entrypoint.sh python -m "teleop.${robot_service}_main" > "${log_file}" 2>&1 &
         log "${robot_service}: 실행 (${ROBOT_CONTAINER}, 로그 ${log_file})"
     done
@@ -211,7 +219,7 @@ for target in "${LAUNCH_TARGETS[@]}"; do
 
     # 노드 백그라운드 실행, 로그는 호스트 파일로 저장
     log_file="${LOG_DIR}/${launch_name}.log"
-    nohup docker exec -e PYTHONUNBUFFERED=1 "${container_name}" bash -c \
+    nohup docker exec -e PYTHONUNBUFFERED=1 -e ROS_DOMAIN_ID="${RUN_ROS_DOMAIN_ID}" "${container_name}" bash -c \
         "source /opt/ros/jazzy/setup.bash && source /root/ros_ws/install/setup.bash && exec ros2 launch ${package_name} ${launch_name}.launch.py ${launch_args}" \
         > "${log_file}" 2>&1 &
     log "${launch_name}: 실행 (${container_name}, 인자 '${launch_args}', 로그 ${log_file})"
