@@ -26,7 +26,7 @@ import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import WrenchStamped
-from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import JointState
@@ -257,9 +257,9 @@ class SimNode(Node):
             control_prepared = self._control_prepared
             streaming = self._streaming
 
-        # 로봇 본체 상태 (전원·비상정지·배터리는 항상 정상)
+        # 로봇 본체 상태 (하드웨어 종류 sim, 전원·비상정지·배터리는 항상 정상)
         robot_status = {
-            'connected': True, 'streaming': streaming, 'power': True, 'emo_pressed': False, 'ready': True,
+            'device': 'sim', 'connected': True, 'streaming': streaming, 'power': True, 'emo_pressed': False, 'ready': True,
             'control_manager': 'Enabled' if control_prepared else 'Idle',
             'battery': {'voltage': 48.0, 'level_percent': 100.0}}
         self._status_publisher.publish(String(data=json.dumps(robot_status)))
@@ -335,7 +335,7 @@ def main(args=None):
     sim_node = SimNode()
 
     # ROS 콜백은 별도 스레드, 물리·뷰어는 메인 스레드
-    executor = MultiThreadedExecutor()
+    executor = SingleThreadedExecutor()
     executor.add_node(sim_node)
     executor_thread = threading.Thread(target=executor.spin, daemon=True)
     executor_thread.start()

@@ -16,9 +16,9 @@ interface (vr/vision → 리타게팅 → 제어 노드)
 sim/
 ├── docker/
 │   ├── Dockerfile          # t0mark251/sim (ROS 2 Jazzy + MuJoCo 3.17)
-│   ├── compose.yml         # airlab_hw_sim (시작 시 ros/ 빌드 후 대기)
+│   ├── compose.yml         # airlab_hw_sim (시작 시 src/ 빌드 후 대기)
 │   └── fastdds_lan.xml
-└── ros/rby1_sim/
+└── src/rby1_sim/
     ├── config/sim.yaml     # 처음 자세(ready), 발행 주기, 명령 끊김 시간, 뷰어
     ├── launch/sim.launch.py
     ├── mjcf/
@@ -49,7 +49,7 @@ docker exec -it airlab_hw_sim bash -ic "ros2 launch rby1_sim sim.launch.py show_
 | `/robot/hw/joint_command` | JointState | 입력 | 몸 관절 위치 목표 [rad] (스트림 열린 동안만 적용) |
 | `/robot/hw/joint_states` | JointState | 출력 | 몸 22관절 위치·속도·토크 (100 Hz) |
 | `/robot/hw/{left,right}/ft_sensor` | WrenchStamped | 출력 | 손목 힘·토크 센서 |
-| `/robot/hw/status` | String(JSON) | 출력 | 연결·전원·스트림 상태 (latched) |
+| `/robot/hw/status` | String(JSON) | 출력 | 하드웨어 종류(`device: sim`)·연결·전원·스트림 상태 (latched) |
 | `/robot/hw/prepare_control` | Trigger | 서비스 | 전원·서보·제어 관리자 준비 |
 | `/robot/hw/start_stream` | Trigger | 서비스 | 현재 자세 유지 후 명령 스트림 열기 (준비 후에만) |
 | `/robot/hw/stop_stream` | Trigger | 서비스 | 스트림 닫기 (현재 자세 유지) |
@@ -63,11 +63,11 @@ docker exec -it airlab_hw_sim bash -ic "ros2 launch rby1_sim sim.launch.py show_
 
 ## 로봇 모델 다시 만들기
 
-`rby1_description`(interface 브랜치 `ros/rby1_description`)이 바뀌었을 때만 `sim/` 폴더에서 실행한다.
+`rby1_description`(interface 브랜치 `src/rby1_description`)이 바뀌었을 때만 `sim/` 폴더에서 실행한다.
 
 ```bash
-docker cp ../interface/ros/rby1_description airlab_hw_sim:/tmp/
-docker exec -it airlab_hw_sim bash -ic "cd /workspace/ros/rby1_sim && python3 -m rby1_sim.build_mjcf \
+docker cp ../interface/src/rby1_description airlab_hw_sim:/tmp/
+docker exec -it airlab_hw_sim bash -ic "cd /workspace/src/rby1_sim && python3 -m rby1_sim.build_mjcf \
     --urdf /tmp/rby1_description/urdf/rby1_inspire.urdf --package-root /tmp/rby1_description --output-dir mjcf"
 ```
 

@@ -29,13 +29,13 @@ services:
       __GLX_VENDOR_LIBRARY_NAME: nvidia
       __NV_PRIME_RENDER_OFFLOAD: 1
     volumes:
-      - ../ros:/workspace/ros
+      - ../src:/workspace/src
       - ./fastdds_lan.xml:/workspace/docker/fastdds_lan.xml:ro
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
-    # 시작 시 마운트된 ros/ 패키지를 빌드하고 대기 (노드는 interface 의 실행 스크립트가 실행)
+    # 시작 시 마운트된 src/ 패키지를 빌드하고 대기 (노드는 interface 의 실행 스크립트가 실행)
     command: >
       bash -c "source /opt/ros/jazzy/setup.bash &&
-      colcon --log-base /root/ros_ws/log build --symlink-install --base-paths /workspace/ros
+      colcon --log-base /root/ros_ws/log build --symlink-install --base-paths /workspace/src
       --build-base /root/ros_ws/build --install-base /root/ros_ws/install &&
       echo 'source /root/ros_ws/install/setup.bash' >> /root/.bashrc &&
       exec sleep infinity"
