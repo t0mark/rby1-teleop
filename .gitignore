@@ -1,8 +1,8 @@
 checkpoints/
 
 # 외부 저장소 (README 의 코드 받기 참고)
-src/FAB/
-src/FAH/
+third_party/FAB/
+third_party/FAH/
 
 _tmp/
 
@@ -10,3 +10,6 @@ logs/
 __pycache__/
 *.pyc
 *.egg-info/
+
+# HTTPS 인증서 (make_https_cert로 생성)
+certs/

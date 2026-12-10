@@ -4,13 +4,6 @@ x-common: &common
   init: true
   stdin_open: true
   tty: true
-  # 시작 시 마운트된 ros/ 패키지를 컨테이너 내부(/root/ros_ws)에 빌드하고 대기
-  command: >
-    bash -c "source /opt/ros/jazzy/setup.bash &&
-    colcon --log-base /root/ros_ws/log build --base-paths /workspace/ros
-    --build-base /root/ros_ws/build --install-base /root/ros_ws/install &&
-    echo 'source /root/ros_ws/install/setup.bash' >> /root/.bashrc &&
-    exec sleep infinity"
 
 # ROS 2 통신 설정: 로봇 PC(vr-teleop)와 같은 도메인, 랜 포트(enp4s0) UDP + 공유 메모리 전송 프로필
 x-env: &env
@@ -25,44 +18,52 @@ x-gpu-env: &gpu-env
   NVIDIA_DRIVER_CAPABILITIES: all
 
 services:
-  utils:
+  # vision: RealSense 카메라 드라이버, 포즈 시각화(RViz)
+  camera:
     <<: *common
     build:
       context: ..
-      dockerfile: docker/utils/Dockerfile
-    image: t0mark251/utils
-    container_name: airlab_hw_utils
+      dockerfile: docker/camera.Dockerfile
+    image: t0mark251/camera
+    container_name: airlab_hw_camera
     privileged: true
+    # 시작 시 마운트된 src/ 중 카메라·시각화 패키지를 컨테이너 내부(/root/ros_ws)에 빌드하고 대기
+    command: >
+      bash -c "source /opt/ros/jazzy/setup.bash &&
+      colcon --log-base /root/ros_ws/log build --base-paths /workspace/src
+      --build-base /root/ros_ws/build --install-base /root/ros_ws/install
+      --packages-up-to pose_estimation rby1_description &&
+      echo 'source /root/ros_ws/install/setup.bash' >> /root/.bashrc &&
+      exec sleep infinity"
     environment:
       <<: *env
       DISPLAY: ${DISPLAY}
       QT_X11_NO_MITSHM: 1
-      # 마운트된 리타게팅 소스 직접 import (viz 노드의 몸통 좌표계 계산용)
-      PYTHONPATH: /workspace/src/retarget
     volumes:
-      - ../src/retarget:/workspace/src/retarget
-      - ../ros:/workspace/ros
+      - ../src:/workspace/src
       - ./fastdds_lan.xml:/workspace/docker/fastdds_lan.xml:ro
       - /dev:/dev
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
 
+  # vision: 포즈 추정(FAB·FAH), 리타게팅
   pose:
     <<: *common
     build:
       context: ..
-      dockerfile: docker/pose/Dockerfile
+      dockerfile: docker/pose.Dockerfile
     image: t0mark251/pose
     container_name: airlab_hw_pose
     runtime: nvidia
-    # 시작 시 마운트된 FAB·FAH·retarget 을 편집 모드로 설치한 뒤 ros/ 패키지 빌드 후 대기
+    # 시작 시 마운트된 FAB·FAH 를 편집 모드로 설치한 뒤 src/ 중 포즈 추정·리타게팅 패키지 빌드 후 대기
     # (FAB·FAH 가 같은 최상위 패키지 bench 를 가져 PYTHONPATH 로는 import 불가, 편집 모드 finder 가 이름별로 합쳐 줌)
     # (의존성은 이미지에 설치됨, FAB 의 opencv-python-headless 가 numpy 2.x 를 끌어오지 않도록 --no-deps)
     command: >
       bash -c "source /opt/ros/jazzy/setup.bash &&
       pip install --no-cache-dir --no-deps -q
-      -e /workspace/src/FAB -e /workspace/src/FAH -e /workspace/src/retarget &&
-      colcon --log-base /root/ros_ws/log build --base-paths /workspace/ros
-      --build-base /root/ros_ws/build --install-base /root/ros_ws/install &&
+      -e /workspace/third_party/FAB -e /workspace/third_party/FAH &&
+      colcon --log-base /root/ros_ws/log build --base-paths /workspace/src
+      --build-base /root/ros_ws/build --install-base /root/ros_ws/install
+      --packages-up-to pose_estimation vision_retarget &&
       echo 'source /root/ros_ws/install/setup.bash' >> /root/.bashrc &&
       exec sleep infinity"
     environment:
@@ -74,22 +75,76 @@ services:
       TORCHINDUCTOR_CACHE_DIR: /workspace/checkpoints/torch_compile_cache
     volumes:
       - ../src:/workspace/src
-      - ../ros:/workspace/ros
+      - ../third_party:/workspace/third_party
       - ../checkpoints:/workspace/checkpoints
       - ./fastdds_lan.xml:/workspace/docker/fastdds_lan.xml:ro
 
-  # robot_control 의 robot·hand 서비스 (TELEOP_MODE=dev: 시뮬 로봇·손, 실제 로봇 제어 없음)
-  # 이미지에 robot_control 코드 포함 (빌드는 robot_control 저장소에서)
-  robot:
-    network_mode: host
-    ipc: host
-    init: true
-    image: t0mark251/rby1-web-teleop-robot
-    container_name: airlab_hw_robot
+  # 제어: 입력(vision·vr·glove) 목표 → IK·안전 검사 → 하드웨어 인터페이스(/robot/hw/*, /hand/*)
+  control:
+    <<: *common
+    build:
+      context: .
+      dockerfile: control.Dockerfile
+    image: t0mark251/control
+    container_name: airlab_hw_control
+    # 시작 시 마운트된 src/ 중 제어 패키지를 빌드하고 대기 (노드는 run_*.sh 가 실행)
+    command: >
+      bash -c "colcon --log-base /root/ros_ws/log build --base-paths /workspace/src
+      --build-base /root/ros_ws/build --install-base /root/ros_ws/install
+      --packages-up-to rby1_control --cmake-args -DBUILD_TESTING=OFF -DPython3_EXECUTABLE=/opt/venv/bin/python &&
+      exec sleep infinity"
     environment:
       <<: *env
-      TELEOP_MODE: dev
     volumes:
+      - ../src:/workspace/src
       - ./fastdds_lan.xml:/workspace/docker/fastdds_lan.xml:ro
-    # 서비스는 run_*.sh --dev 가 실행, 컨테이너는 대기
-    command: sleep infinity
+
+  # vr: 웹 클라이언트 HTTPS·WebRTC 접속, 팔·머리 리타게팅, 로봇 상태 시각화
+  vr:
+    <<: *common
+    build:
+      context: .
+      dockerfile: vr.Dockerfile
+    image: t0mark251/vr
+    container_name: airlab_hw_vr
+    # 시작 시 마운트된 src/ 중 vr 패키지를 빌드하고 대기 (노드는 run_vr.sh 가 실행)
+    command: >
+      bash -c "colcon --log-base /root/ros_ws/log build --base-paths /workspace/src
+      --build-base /root/ros_ws/build --install-base /root/ros_ws/install
+      --packages-up-to vr_retarget --cmake-args -DBUILD_TESTING=OFF -DPython3_EXECUTABLE=/opt/venv/bin/python &&
+      exec sleep infinity"
+    environment:
+      <<: *env
+    volumes:
+      - ../src:/workspace/src
+      - ../certs:/workspace/certs
+      - ./fastdds_lan.xml:/workspace/docker/fastdds_lan.xml:ro
+
+  # glove: Manus 장갑 키포인트 발행, Inspire 손 리타게팅 (Manus SDK 는 third_party/manus_sdk 에 둔다)
+  glove:
+    <<: *common
+    build:
+      context: .
+      dockerfile: glove.Dockerfile
+      additional_contexts:
+        manus_sdk: ../third_party/manus_sdk
+    image: t0mark251/glove
+    container_name: airlab_hw_glove
+    # 시작 시 마운트된 src/ 중 glove 패키지를 빌드하고 대기 (노드는 run_vr.sh 가 실행)
+    command: >
+      bash -c "colcon --log-base /root/ros_ws/log build --base-paths /workspace/src
+      --build-base /root/ros_ws/build --install-base /root/ros_ws/install
+      --packages-up-to glove_retarget --cmake-args -DBUILD_TESTING=OFF -DPython3_EXECUTABLE=/opt/venv/bin/python &&
+      exec sleep infinity"
+    # USB(189) 문자 장치만 접근 허용 (Manus 동글)
+    device_cgroup_rules:
+      - "c 189:* rmw"
+    environment:
+      <<: *env
+      # OpenMP·MKL 연산 스레드 수를 1개로 제한
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    volumes:
+      - ../src:/workspace/src
+      - ./fastdds_lan.xml:/workspace/docker/fastdds_lan.xml:ro
+      - /dev:/dev

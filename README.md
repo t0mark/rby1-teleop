@@ -1,35 +1,42 @@
-# vision_teleop
+# interface
 
-RealSense 카메라 영상으로 사람의 전신·손 자세를 추정해 RB-Y1 로봇(팔·머리·Inspire 손)을 원격 조종하는 ROS 2 (Jazzy) 파이프라인.
+조작자 입력(카메라 포즈 추정 또는 VR 헤드셋·글러브)을 RB-Y1 로봇(팔·머리·Inspire 손) 명령으로 바꾸는 ROS 2 (Jazzy) 워크스페이스.
+하드웨어 구동은 하지 않고 `/robot/hw/*`, `/hand/*` 인터페이스로 명령만 보냅니다. 같은 인터페이스를 `robot` 브랜치(실로봇 드라이버)와 `sim` 브랜치(MuJoCo)가 제공합니다.
 
 ```
-RealSense ─▶ pose (FAB 전신 + FAH 손) ─▶ teleop_retarget ─▶ 로봇 PC (robot_control)
-                         └──────▶ viz (RViz)
+vision: RealSense ─▶ pose (FAB 전신 + FAH 손) ─▶ vision_retarget ─┐
+vr:     Quest(WebXR) ─▶ vr_retarget ─────────────────────────────┼─▶ control (IK·안전) ─▶ /robot/hw/*, /hand/* ─▶ robot | sim
+        Manus 글러브 ─▶ glove_retarget ──────────────────────────┘
 ```
+
+| 브랜치 (워크트리) | 내용 |
+|---|---|
+| `interface` (`rby1-teleop/interface`) | 이 저장소: vision·vr 입력, control 명령 변환 |
+| `robot` (`rby1-teleop/robot`) | 실로봇 ROS 래핑 (rby1 gRPC, Inspire Modbus) |
+| `sim` (`rby1-teleop/sim`) | MuJoCo 시뮬 (테이블·블록), 같은 하드웨어 인터페이스 |
 
 ## 폴더 구조
 
 ```
-vision_teleop/
-├── docker/
-│   ├── compose.yml          # utils, pose, robot(dev) 컨테이너 정의
-│   ├── fastdds_lan.xml      # 로봇 PC 유선 통신용 DDS 프로필
-│   ├── pose/Dockerfile      # GPU 추론 (FAB, FAH, 리타게팅)
-│   └── utils/Dockerfile     # RealSense, RViz, 서비스 호출
-├── src/                     # 소스 코드 (ROS 무관, 컨테이너에 마운트, pose 는 시작 시 pip -e 설치)
-│   ├── FAB/                 # 전신 포즈 추정 (외부 저장소, git 제외)
-│   ├── FAH/                 # 손 포즈 추정 (외부 저장소, git 제외)
-│   └── retarget/            # 사람 포즈 → 팔(해석적 IK)·머리·Inspire 손 관절 리타게팅, MHR70 관절 인덱스(mhr70.py)
-├── ros/                     # src/ 를 감싸는 ROS 노드·메시지
-│   ├── pose_estimation/     # 카메라·포즈 추정·시각화 노드
-│   ├── pose_msgs/           # BodyPose, HandPose 메시지
-│   ├── teleop_retarget/     # 리타게팅 노드 (src/retarget 사용)
-│   ├── teleop_msgs/         # robot_control 과 공유하는 인터페이스 중 SetMode 서비스
-│   └── rby1_description/    # RB-Y1·Inspire 손 URDF·메시, 로봇 관절 상태 중계
-├── scripts/                 # 실행·종료·네트워크 설정 스크립트
-├── patches/                 # 외부 저장소(FAH) 패치
-├── checkpoints/             # 모델 가중치 (git 제외)
-└── logs/                    # 실행 로그 (git 제외)
+interface/
+├── src/                          # colcon 워크스페이스 (ROS 패키지만, 컨테이너에 마운트)
+│   ├── vision/
+│   │   ├── pose_estimation/      # 카메라·포즈 추정·시각화 노드
+│   │   └── vision_retarget/      # 사람 포즈 → 팔(해석적 IK)·머리·Inspire 손 관절 리타게팅
+│   ├── vr/
+│   │   ├── vr_retarget/          # WebXR 서버(web/)·WebRTC 허브·로봇 상태 방송
+│   │   └── glove_retarget/       # Manus 글러브 → Inspire 손 리타게팅
+│   ├── rby1_control/             # control 노드 (IK·필터·안전 검사·하드웨어 인터페이스), 공용 utils·robot_model
+│   ├── rby1_teleop_msgs/         # BodyPose, HandPose, OperatorPose, HandKeypoints 메시지, SetMode 서비스
+│   └── rby1_description/         # RB-Y1·Inspire 손 URDF·메시, 로봇 관절 상태 중계
+├── third_party/
+│   ├── FAB/, FAH/                # 포즈 추정 외부 저장소 (git 제외)
+│   └── patches/                  # 외부 저장소(FAH) 패치
+├── docker/                       # compose.yml, 서비스별 Dockerfile, ros_entrypoint.sh, fastdds_lan.xml
+├── scripts/                      # 실행·네트워크 설정 스크립트
+├── checkpoints/                  # 모델 가중치 (git 제외)
+├── certs/                        # VR HTTPS 인증서 (자동 생성, git 제외)
+└── logs/                         # 실행 로그 (git 제외)
 ```
 
 ## 설치 (새 PC)
@@ -45,33 +52,35 @@ vision_teleop/
 ### 2. 코드 받기
 
 ```bash
-git clone -b vision https://github.com/t0mark/<저장소 이름>.git vision_teleop
-cd vision_teleop
+git clone -b interface https://github.com/t0mark/<저장소 이름>.git interface
+cd interface
 ```
 
-FAB·FAH는 외부 저장소라 이 저장소에 포함돼 있지 않습니다. `src/`에 따로 받고 검증한 commit으로 맞춥니다. 이미지에는 들어가지 않고 실행 시 마운트되므로, 이미지 빌드는 FAB·FAH 없이도 됩니다.
+FAB·FAH는 외부 저장소라 이 저장소에 포함돼 있지 않습니다. `third_party/`에 따로 받고 검증한 commit으로 맞춥니다. 이미지에는 들어가지 않고 실행 시 마운트되므로, 이미지 빌드는 FAB·FAH 없이도 됩니다.
 
 ```bash
-git clone https://github.com/noahcao/FAB src/FAB
-git -C src/FAB checkout 181e5bdc026cafa6144737a0a3984a13dfbb688f
-git clone https://github.com/noahcao/FAH src/FAH
-git -C src/FAH checkout 4c0902aab99edc3d2d20f0faa95b255783dd3913
-patch -d src/FAH -p1 < patches/fah_place_2d.patch
+git clone https://github.com/noahcao/FAB third_party/FAB
+git -C third_party/FAB checkout 181e5bdc026cafa6144737a0a3984a13dfbb688f
+git clone https://github.com/noahcao/FAH third_party/FAH
+git -C third_party/FAH checkout 4c0902aab99edc3d2d20f0faa95b255783dd3913
+patch -d third_party/FAH -p1 < third_party/patches/fah_place_2d.patch
 ```
 
-`patches/fah_place_2d.patch`는 FAH 손 피팅의 2D 정렬(`fah.mhr_fit.place_2d`)이 OpenCV 4.x에서도 동작하도록 `solvePnP` 입력 형상을 (3, 1)로 맞춥니다(pose 이미지는 cv_bridge 때문에 numpy 1.x, OpenCV 4.10 고정).
+`third_party/patches/fah_place_2d.patch`는 FAH 손 피팅의 2D 정렬(`fah.mhr_fit.place_2d`)이 OpenCV 4.x에서도 동작하도록 `solvePnP` 입력 형상을 (3, 1)로 맞춥니다(pose 이미지는 cv_bridge 때문에 numpy 1.x, OpenCV 4.10 고정).
 
 ### 3. 이미지 빌드, 컨테이너 기동
 
 ```bash
-docker compose -f docker/compose.yml build
-docker compose -f docker/compose.yml up -d utils pose
+docker compose -f docker/compose.yml build camera pose control vr
+docker compose -f docker/compose.yml up -d camera pose control vr
 ```
 
-`--dev`용 `robot` 이미지는 여기서 빌드하지 않습니다. robot_control 저장소에서 빌드해 올린 이미지(robot_control 코드 포함)를 받아 씁니다.
+`glove` 이미지는 Manus SDK가 필요합니다. SDK를 `third_party/manus_sdk/`에 둔 뒤 `docker compose -f docker/compose.yml build glove`로 빌드합니다(`vr` 이미지 위에 빌드).
+
+`--dev`용 시뮬은 `sim` 브랜치 워크트리(`../sim`)의 compose로 빌드합니다. 위치가 다르면 `SIM_COMPOSE_FILE`로 지정합니다.
 
 ```bash
-docker compose -f docker/compose.yml pull robot
+docker compose -f ../sim/docker/compose.yml build
 ```
 
 ### 4. 가중치 받기
@@ -107,7 +116,7 @@ MANO는 사이트에서 `mano_v1_2.zip`을 받아 `checkpoints/`에 둔 뒤 FAH 
 ```bash
 # (컨테이너 안, /workspace/checkpoints)
 unzip mano_v1_2.zip
-python /workspace/src/FAH/bench/convert_mano.py mano_v1_2/models fah/mano
+python /workspace/third_party/FAH/bench/convert_mano.py mano_v1_2/models fah/mano
 rm -rf mano_v1_2 mano_v1_2.zip
 ```
 
@@ -141,15 +150,18 @@ sudo scripts/setup_robot_lan.sh
 
 | 명령 | 동작 |
 |---|---|
-| `scripts/run_body_hand.sh [--dev]` | 휴먼+핸드: 팔·머리·손 모두 추종 |
-| `scripts/run_body.sh [--dev]` | 휴먼 전용: 팔·머리만 추종, 손 추론·명령 끔 |
-| `scripts/run_hand.sh [--dev]` | 핸드 전용: 팔·머리는 ready 자세 고정, 손만 추종 |
+| `scripts/run_body_hand.sh [--dev]` | vision 휴먼+핸드: 팔·머리·손 모두 추종 |
+| `scripts/run_body.sh [--dev]` | vision 휴먼 전용: 팔·머리만 추종, 손 추론·명령 끔 |
+| `scripts/run_hand.sh [--dev]` | vision 핸드 전용: 팔·머리는 ready 자세 고정, 손만 추종 |
+| `scripts/run_vr.sh [--dev] [--glove]` | VR: Quest 브라우저에서 `https://<이 PC 주소>:8443` 접속, `--glove`면 Manus 글러브 손 입력 |
 
 | 옵션 | 동작 |
 |---|---|
-| `--dev` | 실제 로봇 대신 이 PC의 `robot` 컨테이너에서 robot_control을 시뮬 로봇·손(`TELEOP_MODE=dev`)으로 실행. LAN의 실제 로봇 PC와 섞이지 않도록 `ROS_DOMAIN_ID=1`로 실행 |
+| `--dev` | 실제 로봇 대신 이 PC에서 MuJoCo 시뮬(`airlab_hw_sim`, 테이블·블록)을 실행. LAN의 실제 로봇 PC와 섞이지 않도록 `ROS_DOMAIN_ID=1`로 실행 |
 
-`run_*.sh`는 컨테이너를 띄우고 ROS 패키지 빌드를 기다린 뒤, pose 노드 준비가 끝나면 `/robot/start`를 호출합니다. teleop 로그에 제어 상태 전이가 없으면 다시 요청하고, 이후 로그를 실시간으로 보여 줍니다. 실행 중 `s` 키로 `/robot/start`, `x` 키로 `/robot/stop`(제어 해제, 노드 유지)을 호출합니다. Ctrl+C나 창 닫기로 `/robot/stop` 호출 후 노드를 종료합니다(컨테이너는 유지). 다른 `run_*.sh`가 실행 중이면 시작하지 않습니다. 실행 로그는 `logs/<날짜_시간>/`에 노드별로 저장됩니다.
+`run_*.sh`는 컨테이너를 띄우고 ROS 패키지 빌드를 기다린 뒤 (`--dev`면 시뮬) → control → 입력 노드 순으로 실행합니다. vision 스크립트는 pose 노드 준비가 끝나면 `/robot/start`를 호출합니다. 실행 중 `s` 키로 `/robot/start`, `x` 키로 `/robot/stop`(제어 해제, 노드 유지), `--dev`면 `r` 키로 `/sim/reset_scene`(블록 초기화)을 호출합니다. Ctrl+C나 창 닫기로 `/robot/stop` 호출 후 노드를 종료합니다(컨테이너는 유지). 실행 로그는 `logs/<날짜_시간>/`에 노드별로 저장됩니다.
+
+`run_vr.sh`는 `certs/server.crt`가 없으면 자체 서명 인증서를 만듭니다. 데스크톱 브라우저로 접속하면 로봇·조작자 아바타를 관찰할 수 있고, 시뮬 연결(`--dev`)일 때만 수동 조작 패널이 나타납니다.
 
 컨테이너까지 내리려면:
 
@@ -161,46 +173,58 @@ docker compose -f docker/compose.yml down
 
 | 서비스 | 컨테이너 | 이미지 | 역할 |
 |---|---|---|---|
-| utils | `airlab_hw_utils` | `t0mark251/utils` | RealSense 카메라, viz, RViz, 서비스 호출 |
-| pose | `airlab_hw_pose` | `t0mark251/pose` | 포즈 추정(GPU), 리타게팅 |
-| robot | `airlab_hw_robot` | `t0mark251/rby1-web-teleop-robot` | `--dev` 전용, robot_control 시뮬 로봇·손 (코드는 이미지에 포함, robot_control 저장소에서 빌드) |
+| camera | `airlab_hw_camera` | `t0mark251/camera` | RealSense 카메라, viz, RViz, 서비스 호출 |
+| pose | `airlab_hw_pose` | `t0mark251/pose` | 포즈 추정(GPU), vision 리타게팅 |
+| control | `airlab_hw_control` | `t0mark251/control` | control 노드 (IK, 하드웨어 인터페이스 명령) |
+| vr | `airlab_hw_vr` | `t0mark251/vr` | VR 웹 서버·WebRTC |
+| glove | `airlab_hw_glove` | `t0mark251/glove` | Manus 글러브 손 리타게팅 (Manus SDK 필요) |
 
 - 모든 컨테이너가 `network_mode: host`, `ROS_DOMAIN_ID=0`, Fast DDS(`docker/fastdds_lan.xml`)를 씁니다. `--dev` 실행 노드만 `ROS_DOMAIN_ID=1`을 씁니다.
-- utils·pose는 시작할 때 마운트된 `ros/`를 컨테이너 안 `/root/ros_ws`에 빌드합니다.
-- pose는 `src/`를 마운트하고 컨테이너 시작 시 FAB·FAH·retarget을 편집 모드(pip -e)로 설치하므로 `src/` 수정은 노드 재시작만으로 반영됩니다. 이미지에는 의존 라이브러리만 들어 있습니다. FAB·FAH가 같은 최상위 패키지 `bench`를 갖고 있어 `PYTHONPATH`로는 함께 import할 수 없습니다.
-- utils도 viz 노드의 몸통 좌표계 계산을 위해 `src/retarget`을 마운트하고 `PYTHONPATH`로 import합니다.
+- 컨테이너는 시작할 때 마운트된 `src/`에서 필요한 패키지만 `/root/ros_ws`에 빌드합니다. 코드를 고친 뒤에는 컨테이너를 재시작(`docker compose ... restart <서비스>`)해야 반영됩니다.
+- control·vr·glove 이미지는 RoboStack(micromamba) ROS 환경이고, `/ros_entrypoint.sh`가 환경과 워크스페이스를 활성화합니다.
+- pose는 `third_party/`를 마운트하고 컨테이너 시작 시 FAB·FAH를 편집 모드(pip -e)로 설치합니다. FAB·FAH가 같은 최상위 패키지 `bench`를 갖고 있어 `PYTHONPATH`로는 함께 import할 수 없습니다.
 - `torch.compile` 캐시는 `checkpoints/torch_compile_cache/`에 저장됩니다. 처음 실행하면 FAB 컴파일에 2분가량 걸리고, 이후에는 약 40초면 준비됩니다.
 
 ## ROS 인터페이스
 
-### 포즈 추정 (utils → pose → teleop, viz)
+### 포즈 추정 (camera → pose → vision_retarget, viz)
 
 | 이름 | 타입 | 설명 |
 |---|---|---|
 | `/pose/camera/color/image_raw`, `.../camera_info` | `sensor_msgs/Image`, `CameraInfo` | 포즈 추정용 RealSense 컬러 영상 (640x480), 내부 파라미터 |
-| `/pose/bodies` | `pose_msgs/BodyPoseArray` | 대상 1명 전신, MHR70 관절 70점 3D·2D (카메라 좌표 [m]), `track_id` |
-| `/pose/hands` | `pose_msgs/HandPoseArray` | 좌/우 손 최대 1개씩, 21점 3D·2D (카메라 좌표 [m]) |
+| `/pose/bodies` | `rby1_teleop_msgs/BodyPoseArray` | 대상 1명 전신, MHR70 관절 70점 3D·2D (카메라 좌표 [m]), `track_id` |
+| `/pose/hands` | `rby1_teleop_msgs/HandPoseArray` | 좌/우 손 최대 1개씩, 21점 3D·2D (카메라 좌표 [m]) |
 
-### 로봇 인터페이스 (teleop ↔ robot_control)
+### control 노드 API (입력 노드 ↔ control)
 
 | 방향 | 이름 | 타입 | 설명 |
 |---|---|---|---|
-| teleop → 로봇 | `/robot/joint_target` | `sensor_msgs/JointState` | `{left,right}_arm_0~6` + `head_0`, `head_1` 관절 목표 [rad] (팔 joint 모드) |
-| teleop → 로봇 | `/robot/hand_target` | `sensor_msgs/JointState` | `{side}_{little,ring,middle,index,thumb_bend,thumb_rotate}` Inspire 각도 0~1000 (1000 = 펼침) |
-| 로봇 → teleop | `/robot/control_state` | `std_msgs/String` (JSON, 마지막 값 유지) | `{mode: idle·returning·following, sync_epoch, arm_modes: {left, right: cartesian·joint}, disarm_reason}` |
-| 로봇 → teleop | `/robot/joint_states` | `sensor_msgs/JointState` | 로봇 관절 측정값 [rad] (머리 기준, 제자리 유지) |
-| 로봇 → teleop | `/robot/joint_commands` | `sensor_msgs/JointState` | 로봇 관절 명령값 [rad] (제어 중 제자리 유지) |
-| teleop → 로봇 | `/robot/ready` | `std_srvs/Trigger` | 대상 사람 변경·재검출·놓침 시 ready 자세 복귀 |
-| teleop → 로봇 | `/robot/{left,right}/set_control_mode` | `teleop_msgs/SetMode` | 팔 제어 모드 전환 (teleop은 joint 모드로 설정) |
-| run_*.sh → 로봇 | `/robot/start`, `/robot/stop` | `std_srvs/Trigger` | 로봇 제어 시작·해제 |
+| 입력 → control | `/robot/joint_target` | `sensor_msgs/JointState` | `{left,right}_arm_0~6` + `head_0`, `head_1` 관절 목표 [rad] (팔 joint 모드) |
+| 입력 → control | `/robot/{left,right}/arm_target` | `geometry_msgs/PoseStamped` | 팔 끝 목표 포즈 (팔 cartesian 모드, VR) |
+| 입력 → control | `/robot/hand_target` | `sensor_msgs/JointState` | `{side}_{little,ring,middle,index,thumb_bend,thumb_rotate}` Inspire 각도 0~1000 (1000 = 펼침) |
+| 입력 → control | `/robot/{left,right}/set_control_mode` | `rby1_teleop_msgs/SetMode` | 팔 제어 모드 전환 (cartesian·joint) |
+| 입력 → control | `/robot/start`, `/robot/stop`, `/robot/ready`, `/robot/home` | `std_srvs/Trigger` | 제어 시작·해제, ready 자세 복귀, 복귀 후 해제 |
+| control → 입력 | `/robot/control_state` | `std_msgs/String` (JSON, 마지막 값 유지) | `{mode: idle·returning·following, sync_epoch, arm_modes, disarm_reason}` |
+| control → 입력 | `/robot/joint_states`, `/robot/joint_commands` | `sensor_msgs/JointState` | 관절 측정값·명령값 [rad] |
+| control → 입력 | `/robot/status`, `/robot/armed`, `/robot/geometry` | `std_msgs/String` 등 | 하드웨어 상태(`device: rby1·sim` 포함), 제어 여부, 링크 구성 |
 
-손가락 값 단위: `/robot/hand_target`은 Inspire 각도 0~1000(1000 = 펼침)이고, robot_control이 `굽힘 = 1 − 값/1000`으로 바꿔 `/hand/*` 토픽에서는 굽힘 0(펼침)~1(굽힘)로 씁니다.
+### 하드웨어 인터페이스 (control ↔ robot | sim)
 
-### 시각화 (utils)
+| 방향 | 이름 | 타입 | 설명 |
+|---|---|---|---|
+| control → hw | `/robot/hw/joint_command` | `sensor_msgs/JointState` | 몸 관절 목표 (position = 목표 [rad], velocity = 속도 상한) |
+| hw → control | `/robot/hw/joint_states` | `sensor_msgs/JointState` | 몸 관절 측정값 |
+| hw → control | `/robot/hw/status` | `std_msgs/String` (JSON) | 연결·스트림 상태, `device` |
+| hw → control | `/robot/hw/{left,right}/ft_sensor` | `geometry_msgs/WrenchStamped` | 손목 힘·토크 센서 |
+| control → hw | `/robot/hw/prepare_control`, `start_stream`, `stop_stream` | `std_srvs/Trigger` | 전원·서보 준비, 명령 스트림 열기·닫기 |
+| control ↔ hw | `/hand/command`, `/hand/joint_states`, `/hand/status` | `sensor_msgs/JointState`, `std_msgs/String` | Inspire 손 굽힘 0(펼침)~1(굽힘) |
+
+손가락 값 단위: `/robot/hand_target`은 Inspire 각도 0~1000(1000 = 펼침)이고, control이 `굽힘 = 1 − 값/1000`으로 바꿔 `/hand/*` 토픽에서는 굽힘 0~1로 씁니다.
+
+### 시각화 (camera)
 
 | 이름 | 타입 | 설명 |
 |---|---|---|
-| `/hand/joint_states` | `sensor_msgs/JointState` | robot_control 손 측정값, `{side}_{손가락}` 굽힘 0~1 |
 | `/rby1/joint_states` | `sensor_msgs/JointState` | `/robot/joint_states` + `/hand/joint_states` → URDF 관절각 (robot_state_publisher 입력) |
 | `/pose/overlay` | `sensor_msgs/Image` | 2D 키포인트 오버레이 영상 |
 | `/pose/markers` | `visualization_msgs/MarkerArray` | 3D 키포인트 마커 (`human` 프레임 = 사람 몸통 좌표계, 로봇 옆 배치) |
@@ -209,5 +233,5 @@ docker compose -f docker/compose.yml down
 
 - **pose 노드 준비 실패**: `logs/<최신>/pose.log`를 확인합니다. `checkpoints/fab`, `checkpoints/fah` 구조가 위와 같은지 먼저 봅니다.
 - **`MANO_RIGHT.pkl` 없음 경고**: 손 추론을 빼고 전신만 실행됩니다. `checkpoints/fah/mano/`를 확인합니다.
-- **`/robot/start` 호출 실패**: 로봇 PC 서비스가 떠 있는지, `ping rby1.local`이 되는지, `docker/fastdds_lan.xml`의 포트 이름이 `ip -br link`의 랜 포트와 같은지 확인합니다. `--dev`라면 `logs/<최신>/robot.log`를 봅니다.
+- **`/robot/start` 호출 실패**: 로봇 PC 드라이버(`/robot/hw/*`)가 떠 있는지, `ping rby1.local`이 되는지, `docker/fastdds_lan.xml`의 포트 이름이 `ip -br link`의 랜 포트와 같은지 확인합니다. `logs/<최신>/control.log`의 하드웨어 연결 로그를 보고, `--dev`라면 `sim.log`도 봅니다.
 - **RViz 창이 안 뜸**: 호스트에서 `xhost +local:docker`를 실행합니다(`run_*.sh`가 자동으로 실행함).
