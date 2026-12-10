@@ -1,0 +1,5 @@
+_tmp/
+logs/
+__pycache__/
+*.pyc
+*.egg-info/

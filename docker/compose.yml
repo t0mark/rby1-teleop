@@ -1,0 +1,41 @@
+# ROS 2 통신 설정: dev 도메인(1), 컨테이너 간 공유 메모리 + localhost·랜 포트 UDP 전송 프로필
+x-env: &env
+  ROS_DOMAIN_ID: 1
+  RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+  ROS_AUTOMATIC_DISCOVERY_RANGE: SUBNET
+  FASTRTPS_DEFAULT_PROFILES_FILE: /workspace/docker/fastdds_lan.xml
+
+services:
+  # MuJoCo 시뮬레이션 (RB-Y1 + Inspire 손 + 테이블·블록): 실제 로봇 드라이버와 같은 /robot/hw/*, /hand/* 인터페이스 제공
+  sim:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: t0mark251/sim
+    container_name: airlab_hw_sim
+    network_mode: host
+    ipc: host
+    init: true
+    stdin_open: true
+    tty: true
+    runtime: nvidia
+    environment:
+      <<: *env
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+      DISPLAY: ${DISPLAY}
+      QT_X11_NO_MITSHM: 1
+      # 뷰어 OpenGL 을 Mesa 대신 NVIDIA GPU 로 그림
+      __GLX_VENDOR_LIBRARY_NAME: nvidia
+      __NV_PRIME_RENDER_OFFLOAD: 1
+    volumes:
+      - ../ros:/workspace/ros
+      - ./fastdds_lan.xml:/workspace/docker/fastdds_lan.xml:ro
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    # 시작 시 마운트된 ros/ 패키지를 빌드하고 대기 (노드는 interface 의 실행 스크립트가 실행)
+    command: >
+      bash -c "source /opt/ros/jazzy/setup.bash &&
+      colcon --log-base /root/ros_ws/log build --symlink-install --base-paths /workspace/ros
+      --build-base /root/ros_ws/build --install-base /root/ros_ws/install &&
+      echo 'source /root/ros_ws/install/setup.bash' >> /root/.bashrc &&
+      exec sleep infinity"

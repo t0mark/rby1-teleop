@@ -1,0 +1,141 @@
+<!-- 픽앤플레이스 장면: RB-Y1(Inspire 손) + 바닥 + 테이블 + 블록 3개 + 놓을 자리 표시, 관절 서보·손가락 연동·손목 힘 센서 -->
+<mujoco model="rby1_pick_place">
+  <include file="rby1_inspire.xml"/>
+
+  <!-- 물리: 2 ms 스텝, 감쇠 암묵 적분, 잡기용 타원 마찰 원뿔 -->
+  <option timestep="0.002" integrator="implicitfast" cone="elliptic" impratio="10"/>
+
+  <!-- 뷰어 조명·오프스크린 렌더 크기 -->
+  <visual>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.3 0.3 0.3" specular="0 0 0"/>
+    <global offwidth="1280" offheight="720" azimuth="200" elevation="-25"/>
+  </visual>
+
+  <!-- 바닥·하늘 텍스처 -->
+  <asset>
+    <texture name="skybox" type="skybox" builtin="gradient" rgb1="0.6 0.75 0.9" rgb2="0.1 0.15 0.2" width="512" height="512"/>
+    <texture name="floor_grid" type="2d" builtin="checker" rgb1="0.35 0.35 0.38" rgb2="0.28 0.28 0.3" width="512" height="512"/>
+    <material name="floor" texture="floor_grid" texrepeat="8 8" reflectance="0.1"/>
+    <material name="table" rgba="0.55 0.4 0.28 1"/>
+  </asset>
+
+  <!-- 기본값: 관절 감쇠·관성 보강, 환경 물체 충돌 그룹(로봇·환경 모두와 충돌), 서보 게인 클래스 -->
+  <default>
+    <joint armature="0.01" damping="0.05"/>
+    <default class="environment">
+      <geom contype="1" conaffinity="3" friction="1.0 0.02 0.001" condim="4"/>
+    </default>
+    <default class="block">
+      <geom type="box" size="0.02 0.02 0.02" mass="0.05" contype="1" conaffinity="3" friction="1.2 0.02 0.001" condim="6"/>
+    </default>
+    <default class="torso_servo">
+      <position kp="4000" kv="400" inheritrange="1"/>
+    </default>
+    <default class="arm_servo">
+      <position kp="1500" kv="80" inheritrange="1"/>
+    </default>
+    <default class="wrist_servo">
+      <position kp="300" kv="15" inheritrange="1"/>
+    </default>
+    <default class="head_servo">
+      <position kp="50" kv="3" inheritrange="1"/>
+    </default>
+    <default class="finger_servo">
+      <position kp="3" kv="0.05" inheritrange="1" forcelimited="true" forcerange="-0.6 0.6"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light name="key_light" pos="1.5 -1.0 3.0" dir="-0.5 0.3 -1" diffuse="0.6 0.6 0.6" castshadow="true"/>
+    <geom name="floor" type="plane" size="0 0 0.05" material="floor" contype="1" conaffinity="1"/>
+
+    <!-- 테이블 (상판 높이 0.78 m, 로봇 앞 0.35~0.85 m) -->
+    <body name="table" pos="0.6 0 0">
+      <geom name="table_top" class="environment" type="box" size="0.25 0.5 0.02" pos="0 0 0.76" material="table"/>
+      <geom name="table_leg_front_right" class="environment" type="box" size="0.02 0.02 0.37" pos="0.22 -0.47 0.37" material="table"/>
+      <geom name="table_leg_front_left" class="environment" type="box" size="0.02 0.02 0.37" pos="0.22 0.47 0.37" material="table"/>
+      <geom name="table_leg_back_right" class="environment" type="box" size="0.02 0.02 0.37" pos="-0.22 -0.47 0.37" material="table"/>
+      <geom name="table_leg_back_left" class="environment" type="box" size="0.02 0.02 0.37" pos="-0.22 0.47 0.37" material="table"/>
+
+      <!-- 놓을 자리 표시 (충돌 없음) -->
+      <geom name="place_zone" type="box" size="0.07 0.07 0.0005" pos="-0.05 0.18 0.7805" rgba="0.1 0.8 0.2 0.5" contype="0" conaffinity="0"/>
+    </body>
+
+    <!-- 블록 3개 (4 cm 정육면체, 50 g), 시작 위치는 오른쪽 -->
+    <body name="block_red" pos="0.52 -0.12 0.80">
+      <freejoint name="block_red_joint"/>
+      <geom name="block_red_geom" class="block" rgba="0.85 0.15 0.15 1"/>
+    </body>
+    <body name="block_green" pos="0.52 -0.22 0.80">
+      <freejoint name="block_green_joint"/>
+      <geom name="block_green_geom" class="block" rgba="0.15 0.7 0.2 1"/>
+    </body>
+    <body name="block_blue" pos="0.62 -0.17 0.80">
+      <freejoint name="block_blue_joint"/>
+      <geom name="block_blue_geom" class="block" rgba="0.15 0.3 0.85 1"/>
+    </body>
+  </worldbody>
+
+  <!-- 손가락 원위 마디를 근위 마디와 같은 각으로 연동 -->
+  <equality>
+    <joint joint1="right_index_distal_joint" joint2="right_index_proximal_joint" polycoef="0 1 0 0 0"/>
+    <joint joint1="right_middle_distal_joint" joint2="right_middle_proximal_joint" polycoef="0 1 0 0 0"/>
+    <joint joint1="right_ring_distal_joint" joint2="right_ring_proximal_joint" polycoef="0 1 0 0 0"/>
+    <joint joint1="right_little_distal_joint" joint2="right_little_proximal_joint" polycoef="0 1 0 0 0"/>
+    <joint joint1="left_index_distal_joint" joint2="left_index_proximal_joint" polycoef="0 1 0 0 0"/>
+    <joint joint1="left_middle_distal_joint" joint2="left_middle_proximal_joint" polycoef="0 1 0 0 0"/>
+    <joint joint1="left_ring_distal_joint" joint2="left_ring_proximal_joint" polycoef="0 1 0 0 0"/>
+    <joint joint1="left_little_distal_joint" joint2="left_little_proximal_joint" polycoef="0 1 0 0 0"/>
+  </equality>
+
+  <!-- 관절 서보 (액추에이터 이름 = 관절 이름) -->
+  <actuator>
+    <position name="torso_0" joint="torso_0" class="torso_servo"/>
+    <position name="torso_1" joint="torso_1" class="torso_servo"/>
+    <position name="torso_2" joint="torso_2" class="torso_servo"/>
+    <position name="torso_3" joint="torso_3" class="torso_servo"/>
+    <position name="torso_4" joint="torso_4" class="torso_servo"/>
+    <position name="torso_5" joint="torso_5" class="torso_servo"/>
+
+    <position name="right_arm_0" joint="right_arm_0" class="arm_servo"/>
+    <position name="right_arm_1" joint="right_arm_1" class="arm_servo"/>
+    <position name="right_arm_2" joint="right_arm_2" class="arm_servo"/>
+    <position name="right_arm_3" joint="right_arm_3" class="arm_servo"/>
+    <position name="right_arm_4" joint="right_arm_4" class="wrist_servo"/>
+    <position name="right_arm_5" joint="right_arm_5" class="wrist_servo"/>
+    <position name="right_arm_6" joint="right_arm_6" class="wrist_servo"/>
+
+    <position name="left_arm_0" joint="left_arm_0" class="arm_servo"/>
+    <position name="left_arm_1" joint="left_arm_1" class="arm_servo"/>
+    <position name="left_arm_2" joint="left_arm_2" class="arm_servo"/>
+    <position name="left_arm_3" joint="left_arm_3" class="arm_servo"/>
+    <position name="left_arm_4" joint="left_arm_4" class="wrist_servo"/>
+    <position name="left_arm_5" joint="left_arm_5" class="wrist_servo"/>
+    <position name="left_arm_6" joint="left_arm_6" class="wrist_servo"/>
+
+    <position name="head_0" joint="head_0" class="head_servo"/>
+    <position name="head_1" joint="head_1" class="head_servo"/>
+
+    <position name="right_little_proximal_joint" joint="right_little_proximal_joint" class="finger_servo"/>
+    <position name="right_ring_proximal_joint" joint="right_ring_proximal_joint" class="finger_servo"/>
+    <position name="right_middle_proximal_joint" joint="right_middle_proximal_joint" class="finger_servo"/>
+    <position name="right_index_proximal_joint" joint="right_index_proximal_joint" class="finger_servo"/>
+    <position name="right_thumb_distal_joint" joint="right_thumb_distal_joint" class="finger_servo"/>
+    <position name="right_thumb_yaw_joint" joint="right_thumb_yaw_joint" class="finger_servo"/>
+
+    <position name="left_little_proximal_joint" joint="left_little_proximal_joint" class="finger_servo"/>
+    <position name="left_ring_proximal_joint" joint="left_ring_proximal_joint" class="finger_servo"/>
+    <position name="left_middle_proximal_joint" joint="left_middle_proximal_joint" class="finger_servo"/>
+    <position name="left_index_proximal_joint" joint="left_index_proximal_joint" class="finger_servo"/>
+    <position name="left_thumb_distal_joint" joint="left_thumb_distal_joint" class="finger_servo"/>
+    <position name="left_thumb_yaw_joint" joint="left_thumb_yaw_joint" class="finger_servo"/>
+  </actuator>
+
+  <!-- 손목 힘·토크 센서 -->
+  <sensor>
+    <force name="right_ft_force" site="right_ft_site"/>
+    <torque name="right_ft_torque" site="right_ft_site"/>
+    <force name="left_ft_force" site="left_ft_site"/>
+    <torque name="left_ft_torque" site="left_ft_site"/>
+  </sensor>
+</mujoco>
