@@ -1,119 +1,46 @@
-# compose 프로젝트 이름 고정
-name: rby1-web-teleop
-
-# 서비스 4개 (ROS 2 Jazzy로 서로 통신한다)
-#   사람 인터페이스 이미지(operator): vr(웹 HTTPS·WebRTC·팔 리타게팅), glove(Manus 장갑·손 리타게팅)
-#   로봇 제어 이미지(robot):          robot(IK·제어·상태·영상 발행), hand(Inspire 손)
-
-# 공통 설정: 호스트 네트워크·IPC(DDS 공유 메모리), 저장소 마운트, 자동 재기동, 로그 제한
-x-common: &common
-  # 호스트 네트워크 사용 (로봇 gRPC·Quest 직결·WebRTC ICE·Inspire Modbus TCP·DDS)
-  network_mode: host
-  # 호스트 IPC 사용 (컨테이너 간 DDS 공유 메모리 전송)
-  ipc: host
-  volumes:
-    # 저장소 루트 → /workspace (RBY1 URDF·메시는 assets/rby1a로 함께 마운트)
-    - ..:/workspace
-  # 비정상 종료·재부팅 시 자동 재기동 (수동 stop한 경우는 제외)
-  restart: unless-stopped
-  # docker stop의 SIGTERM 후 종료 정리 대기 시간
-  stop_grace_period: 30s
-  # docker logs 크기 제한
-  logging:
-    driver: json-file
-    options:
-      max-size: "10m"
-      max-file: "3"
-
-# ROS 2 통신 설정: 도메인 ID, 탐색 범위(기본 localhost, 외부 PC와 통신하려면 docker/.env에서 SUBNET), DDS 구현과 전송 프로필
-x-ros-environment: &ros-environment
-  ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
-  ROS_AUTOMATIC_DISCOVERY_RANGE: ${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}
+# ROS 2 통신 설정: interface PC와 같은 도메인, 공유 메모리 + localhost·랜 UDP 전송 프로필
+x-env: &env
+  ROS_DOMAIN_ID: 0
   RMW_IMPLEMENTATION: rmw_fastrtps_cpp
-  # Fast DDS 전송 프로필 (공유 메모리 + localhost·유선 포트 UDP)
+  ROS_AUTOMATIC_DISCOVERY_RANGE: SUBNET
   FASTRTPS_DEFAULT_PROFILES_FILE: /workspace/docker/fastdds_lan.xml
 
-# 사람 인터페이스 이미지 빌드 (Manus SDK·teleop_msgs를 추가 빌드 컨텍스트로 받는다)
-x-operator-build: &operator-build
-  context: .
-  dockerfile: operator.Dockerfile
-  additional_contexts:
-    # Manus SDK Python 패키지 (reference/manusSDK에 둔 MANUS 배포 SDK)
-    manus_sdk: ../reference/manusSDK/Python
-    # teleop_msgs 인터페이스 패키지
-    ros_pkgs: ../ros
-
-# 로봇 제어 이미지 빌드 (teleop_msgs·teleop 코드·assets를 추가 빌드 컨텍스트로 받는다)
-x-robot-build: &robot-build
-  context: .
-  dockerfile: robot.Dockerfile
-  additional_contexts:
-    # teleop_msgs 인터페이스 패키지
-    ros_pkgs: ../ros
-    # teleop 코드
-    teleop_src: ../teleop
-    # 로봇 모델(URDF·메시)·시각화 에셋
-    assets: ../assets
-
 services:
-  # 웹 클라이언트 HTTPS·WebRTC 접속, 팔·머리 리타게팅, robot 서비스 중계 (로그: logs/vr.log)
-  vr:
-    <<: *common
-    container_name: airlab_hw_vr
-    image: t0mark251/rby1-web-teleop-operator:latest
-    build: *operator-build
-    environment:
-      <<: *ros-environment
-    command: python -m teleop.vr_main
-
-  # Manus 장갑 키포인트 발행, Inspire 손 리타게팅 (로그: logs/glove.log)
-  glove:
-    <<: *common
-    container_name: airlab_hw_glove
-    image: t0mark251/rby1-web-teleop-operator:latest
-    build: *operator-build
-    volumes:
-      # 저장소 루트 → /workspace
-      - ..:/workspace
-      # 장치 노드 전체 노출 (Manus 동글, 열 수 있는 장치는 아래 cgroup 규칙으로 제한)
-      - /dev:/dev
-    # USB(189) 문자 장치만 접근 허용 (Manus 동글)
-    device_cgroup_rules:
-      - "c 189:* rmw"
-    environment:
-      <<: *ros-environment
-      # OpenMP·MKL 연산 스레드 수를 1개로 제한
-      OMP_NUM_THREADS: "1"
-      MKL_NUM_THREADS: "1"
-    command: python -m teleop.glove_main
-
-  # IK·로봇 제어·상태 방송·카메라 영상 발행 (로그: logs/robot.log)
+  # 로봇 드라이버: rby1 본체(/robot/hw/*), Inspire 손(/hand/*), D455 머리 카메라(/camera/color/*)
   robot:
-    <<: *common
+    build:
+      context: .
+      dockerfile: robot.Dockerfile
+    image: t0mark251/robot
     container_name: airlab_hw_robot
-    image: t0mark251/rby1-web-teleop-robot:latest
-    build: *robot-build
+    # 호스트 네트워크(로봇 gRPC·Inspire Modbus TCP·DDS)와 IPC(DDS 공유 메모리)
+    network_mode: host
+    ipc: host
+    init: true
+    # 비정상 종료·재부팅 시 자동 재기동 (수동 stop한 경우는 제외)
+    restart: unless-stopped
+    # SIGTERM 후 스트림 닫기·연결 종료 대기 시간
+    stop_grace_period: 30s
+    environment:
+      <<: *env
     volumes:
-      # 저장소 루트 → /workspace
-      - ..:/workspace
-      # 장치 노드 전체 노출 (D455 UVC 노드·USB 장치, 열 수 있는 장치는 아래 cgroup 규칙으로 제한)
+      - ../src:/workspace/src
+      - ./fastdds_lan.xml:/workspace/docker/fastdds_lan.xml:ro
+      # 장치 노드 전체 노출 (D455 UVC·USB, 열 수 있는 장치는 아래 cgroup 규칙으로 제한)
       - /dev:/dev
     # USB(189)·V4L(81) 문자 장치만 접근 허용 (D455)
     device_cgroup_rules:
       - "c 189:* rmw"
       - "c 81:* rmw"
-    environment:
-      <<: *ros-environment
-      # 초기 실행 모드 (기본 dev, 호스트별 값은 docker/.env에서 지정)
-      TELEOP_MODE: ${TELEOP_MODE:-dev}
-    command: python -m teleop.robot_main
-
-  # Inspire 손 구동 (모드는 robot 서비스가 /hand/mode로 알린다, 로그: logs/hand.log)
-  hand:
-    <<: *common
-    container_name: airlab_hw_hand
-    image: t0mark251/rby1-web-teleop-robot:latest
-    build: *robot-build
-    environment:
-      <<: *ros-environment
-    command: python -m teleop.hand_main
+    # docker logs 크기 제한
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # 시작 시 마운트된 src/ 를 빌드하고 드라이버 일괄 실행 (손·카메라 끄기: DRIVER_ARGS="hand:=false camera:=false")
+    command: >
+      bash -c "colcon --log-base /root/ros_ws/log build --base-paths /workspace/src
+      --build-base /root/ros_ws/build --install-base /root/ros_ws/install &&
+      source /root/ros_ws/install/setup.bash &&
+      exec ros2 launch rby1_driver robot.launch.py ${DRIVER_ARGS:-}"

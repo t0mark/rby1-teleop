@@ -1,17 +1,11 @@
-.claude/
-.vscode/
 __pycache__/
-
-oss/
-logs/
-certs/
-docker/.env
-agent.md
-plan.md
-code.md
-
-# 사전 압축 산출물 (서버 기동 시 생성)
-*.gz
+*.pyc
+*.egg-info/
 
 _tmp/
-reference/
+logs/
+docker/.env
+
+# 외부 자료 (매뉴얼만 추적)
+reference/*
+!reference/inspireHand/
