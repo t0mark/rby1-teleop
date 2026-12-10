@@ -2,6 +2,7 @@
 
 3D 마커는 카메라 좌표 키포인트를 사람 몸통 좌표계(원점 = 어깨 중앙, x 앞 / y 왼쪽 / z 위, 로봇 base 와 같은 축)로 옮겨
 marker_frame 기준으로 발행한다 (marker_frame 은 rby1_viz.launch 가 로봇 옆에 배치).
+모델이 추정한 MHR 관절 포즈(전신 joint_poses, 손 wrist_pose)는 관절 로컬 축(x 빨강 / y 초록 / z 파랑)으로 그린다.
 """
 import time
 
@@ -20,6 +21,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from pose_msgs.msg import BodyPoseArray, HandPoseArray
 from retarget.body_frame import compute_torso_frame
+from retarget.mhr70 import MHR70_NECK, MHR70_WRIST
 
 # MHR70 몸 골격 연결 (다리, 몸통, 팔, 얼굴, 발, 목: fab.metadata.mhr70 skeleton_info 기준 + 목)
 BODY_LINKS = [
@@ -27,7 +29,7 @@ BODY_LINKS = [
     (1, 2), (0, 1), (0, 2), (1, 3), (2, 4), (13, 15), (13, 16), (13, 17), (14, 18), (14, 19), (14, 20),
     (5, 69), (6, 69), (69, 0),
 ]
-BODY_JOINT_INDICES = list(range(0, 21)) + [41, 62, 69]
+BODY_JOINT_INDICES = list(range(0, 21)) + [MHR70_WRIST['right'], MHR70_WRIST['left'], MHR70_NECK]
 
 # 손 21점 연결 (손목 → 각 손가락 끝)
 HAND_LINKS = [
@@ -45,6 +47,12 @@ BODY_JOINT_SIZE = 0.04
 HAND_LINE_WIDTH = 0.005
 HAND_JOINT_SIZE = 0.01
 
+# 관절 축 마커 길이·굵기 [m], 축 색상 (x 빨강 / y 초록 / z 파랑)
+AXIS_LENGTH = 0.05
+AXIS_LINE_WIDTH = 0.005
+AXIS_COLORS = [ColorRGBA(r=1.0, g=0.0, b=0.0, a=1.0), ColorRGBA(r=0.0, g=1.0, b=0.0, a=1.0),
+               ColorRGBA(r=0.0, g=0.0, b=1.0, a=1.0)]
+
 
 def points_to_array(points):
     """geometry_msgs/Point 목록을 N x 3 배열로 바꾼다."""
@@ -54,6 +62,15 @@ def points_to_array(points):
 def array_to_points(point_array):
     """N x 3 배열을 geometry_msgs/Point 목록으로 바꾼다."""
     return [Point(x=float(x), y=float(y), z=float(z)) for x, y, z in point_array]
+
+
+def quaternion_to_matrix(quaternion):
+    """geometry_msgs/Quaternion 을 3 x 3 회전 행렬로 바꾼다."""
+    x, y, z, w = quaternion.x, quaternion.y, quaternion.z, quaternion.w
+    return np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
 
 
 def copy_header(source_header, frame_id):
@@ -212,7 +229,7 @@ class VizNode(Node):
             return marker_array
         torso_origin, torso_rotation = compute_torso_frame(points_to_array(body_poses[0].keypoints_3d))
 
-        # 전신: 몸 골격 + 관절점
+        # 전신: 몸 골격 + 관절점 + 모델 추정 관절 축
         for body_index, body_pose in enumerate(body_poses):
             points = self.to_torso_frame(body_pose.keypoints_3d, torso_origin, torso_rotation)
             scores = [1.0] * len(points)
@@ -221,8 +238,11 @@ class VizNode(Node):
             marker_array.markers.append(self.build_joint_marker(
                 header, 'body_joints', body_index,
                 [points[joint_index] for joint_index in BODY_JOINT_INDICES], COLOR_BODY, BODY_JOINT_SIZE))
+            if body_pose.joint_poses:
+                marker_array.markers.append(self.build_axes_marker(
+                    header, 'joint_axes', body_index, body_pose.joint_poses, torso_origin, torso_rotation))
 
-        # 손: 골격 + 관절점
+        # 손: 골격 + 관절점 + 손 모델 추정 손목 축
         for hand_index, hand_pose in enumerate(hand_poses):
             color = COLOR_HAND.get(hand_pose.side, (255, 255, 255))
             hand_points = self.to_torso_frame(hand_pose.keypoints_3d, torso_origin, torso_rotation)
@@ -232,8 +252,25 @@ class VizNode(Node):
                 color, HAND_LINE_WIDTH))
             marker_array.markers.append(self.build_joint_marker(
                 header, 'hand_joints', hand_index, hand_points, color, HAND_JOINT_SIZE))
+            marker_array.markers.append(self.build_axes_marker(
+                header, 'hand_wrist_axes', hand_index, [hand_pose.wrist_pose], torso_origin, torso_rotation))
 
         return marker_array
+
+    def build_axes_marker(self, header, namespace, marker_id, joint_poses, torso_origin, torso_rotation):
+        """카메라 좌표 관절 포즈들을 몸통 좌표계로 옮겨 관절 로컬 x/y/z 축 LINE_LIST 마커로 만든다."""
+        marker = self.create_base_marker(header, namespace, marker_id, Marker.LINE_LIST, (255, 255, 255))
+        marker.scale.x = AXIS_LINE_WIDTH
+        for joint_pose in joint_poses:
+            camera_position = np.array([joint_pose.position.x, joint_pose.position.y, joint_pose.position.z])
+            origin = (camera_position - torso_origin) @ torso_rotation
+            axes = torso_rotation.T @ quaternion_to_matrix(joint_pose.orientation)
+            for axis_index, axis_color in enumerate(AXIS_COLORS):
+                axis_end = origin + AXIS_LENGTH * axes[:, axis_index]
+                marker.points += [Point(x=float(origin[0]), y=float(origin[1]), z=float(origin[2])),
+                                  Point(x=float(axis_end[0]), y=float(axis_end[1]), z=float(axis_end[2]))]
+                marker.colors += [axis_color, axis_color]
+        return marker
 
     def to_torso_frame(self, camera_points, torso_origin, torso_rotation):
         """카메라 좌표 키포인트를 몸통 좌표계 좌표로 바꾼다."""

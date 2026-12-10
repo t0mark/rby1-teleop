@@ -37,6 +37,8 @@ services:
       <<: *env
       DISPLAY: ${DISPLAY}
       QT_X11_NO_MITSHM: 1
+      # 마운트된 리타게팅 소스 직접 import (viz 노드의 몸통 좌표계 계산용)
+      PYTHONPATH: /workspace/src/retarget
     volumes:
       - ../src/retarget:/workspace/src/retarget
       - ../ros:/workspace/ros
@@ -52,6 +54,17 @@ services:
     image: t0mark251/pose
     container_name: airlab_hw_pose
     runtime: nvidia
+    # 시작 시 마운트된 FAB·FAH·retarget 을 편집 모드로 설치한 뒤 ros/ 패키지 빌드 후 대기
+    # (FAB·FAH 가 같은 최상위 패키지 bench 를 가져 PYTHONPATH 로는 import 불가, 편집 모드 finder 가 이름별로 합쳐 줌)
+    # (의존성은 이미지에 설치됨, FAB 의 opencv-python-headless 가 numpy 2.x 를 끌어오지 않도록 --no-deps)
+    command: >
+      bash -c "source /opt/ros/jazzy/setup.bash &&
+      pip install --no-cache-dir --no-deps -q
+      -e /workspace/src/FAB -e /workspace/src/FAH -e /workspace/src/retarget &&
+      colcon --log-base /root/ros_ws/log build --base-paths /workspace/ros
+      --build-base /root/ros_ws/build --install-base /root/ros_ws/install &&
+      echo 'source /root/ros_ws/install/setup.bash' >> /root/.bashrc &&
+      exec sleep infinity"
     environment:
       <<: *gpu-env
       # FAB(전신)·FAH(손) 가중치, SAM 3D Body 설정, MANO 위치

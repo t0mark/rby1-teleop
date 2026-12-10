@@ -103,7 +103,9 @@ call_robot_service() {
 
 # 로봇 제어 해제 후 노드 종료 (컨테이너는 유지)
 stop_nodes() {
-    trap - EXIT HUP INT TERM
+    # 정리 중 추가 시그널(창 닫힘 SIGHUP 반복, Ctrl+C 연타)로 정리가 끊기지 않도록 무시
+    trap - EXIT
+    trap "" HUP INT TERM
     set +e
 
     # 로그 출력 중지

@@ -7,10 +7,7 @@
 import numpy as np
 
 from retarget.body_frame import compute_torso_frame
-
-# MHR70 얼굴 관절 인덱스
-MHR70_NOSE = 0
-MHR70_EAR = {'left': 3, 'right': 4}
+from retarget.mhr70 import MHR70_EAR, MHR70_NOSE
 
 
 def compute_head_angles(joints_3d):

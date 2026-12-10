@@ -1,9 +1,7 @@
 """FAB MHR70 관절(카메라 좌표)로 사람 몸통 좌표계(원점 = 어깨 중앙, x 앞 / y 왼쪽 / z 위)를 구한다 (numpy 만 사용)."""
 import numpy as np
 
-# 몸통 좌표계 계산용 MHR70 어깨·엉덩이 인덱스 (fab.metadata.mhr70)
-MHR70_SHOULDER = {'left': 5, 'right': 6}
-MHR70_HIP = {'left': 9, 'right': 10}
+from retarget.mhr70 import MHR70_HIP, MHR70_SHOULDER
 
 
 def compute_torso_frame(joints_3d):

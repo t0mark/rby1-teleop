@@ -1,0 +1,17 @@
+retargeting:
+  type: DexPilot
+  urdf_path: inspire_hand/inspire_hand_right.urdf
+
+  target_joint_names: [ 'pinky_proximal_joint', 'ring_proximal_joint', 'middle_proximal_joint', 'index_proximal_joint',
+                        'thumb_proximal_pitch_joint', 'thumb_proximal_yaw_joint' ]
+
+  # DexPilot: 손끝끼리 벡터 10개(엄지↔4손가락, 손가락끼리) + 손목 → 손끝 벡터 5개
+  # 엄지와 다른 손끝이 3 cm 안이면 목표 거리를 거의 0 으로 줄여 집기를 유지 (5 cm 밖이면 해제)
+  # 사람 인덱스는 비워 두면 MANO 21점 기준(손목 0, 손끝 4/8/12/16/20)으로 자동 생성
+  wrist_link_name: "base"
+  finger_tip_link_names: [ "thumb_tip", "index_tip", "middle_tip", "ring_tip", "pinky_tip" ]
+  # 사람 손은 retarget 코드에서 손가락별로 로봇 손 비율(손목 → MCP, MCP → 손끝 길이)로 바꿔 넣으므로 배율 1
+  scaling_factor: 1.0
+
+  # 저역통과 필터 (작을수록 부드럽지만 지연 증가)
+  low_pass_alpha: 0.2

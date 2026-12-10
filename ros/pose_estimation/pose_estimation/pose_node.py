@@ -18,9 +18,7 @@ from pose_estimation.body_estimator import FabBodyEstimator
 from pose_estimation.hand_estimator import FahHandEstimator
 from pose_estimation.person_tracker import PersonTracker
 from pose_msgs.msg import BodyPoseArray, HandPoseArray
-
-# MHR70 손목 관절 인덱스 (사람 기준 좌/우)
-BODY_WRIST_INDEX = {'left': 62, 'right': 41}
+from retarget.mhr70 import MHR70_WRIST
 
 
 class PoseNode(Node):
@@ -153,7 +151,7 @@ class PoseNode(Node):
         if body_poses:
             target_wrists_2d = {
                 side: np.array([body_poses[0].keypoints_2d[joint_index].x, body_poses[0].keypoints_2d[joint_index].y])
-                for side, joint_index in BODY_WRIST_INDEX.items()}
+                for side, joint_index in MHR70_WRIST.items()}
         hand_poses = self._hand_estimator.estimate(image_bgr, self._camera_matrix, target_wrists_2d)
         hand_time = time.time() - body_end_time
 

@@ -16,17 +16,18 @@ vision_teleop/
 │   ├── fastdds_lan.xml      # 로봇 PC 유선 통신용 DDS 프로필
 │   ├── pose/Dockerfile      # GPU 추론 (FAB, FAH, 리타게팅)
 │   └── utils/Dockerfile     # RealSense, RViz, 서비스 호출
-├── src/                     # 소스 코드 (ROS 무관, pose 이미지에 pip -e 설치)
+├── src/                     # 소스 코드 (ROS 무관, 컨테이너에 마운트, pose 는 시작 시 pip -e 설치)
 │   ├── FAB/                 # 전신 포즈 추정 (외부 저장소, git 제외)
 │   ├── FAH/                 # 손 포즈 추정 (외부 저장소, git 제외)
-│   └── retarget/            # 사람 포즈 → 팔(해석적 IK)·머리·Inspire 손 관절 리타게팅
+│   └── retarget/            # 사람 포즈 → 팔(해석적 IK)·머리·Inspire 손 관절 리타게팅, MHR70 관절 인덱스(mhr70.py)
 ├── ros/                     # src/ 를 감싸는 ROS 노드·메시지
 │   ├── pose_estimation/     # 카메라·포즈 추정·시각화 노드
 │   ├── pose_msgs/           # BodyPose, HandPose 메시지
 │   ├── teleop_retarget/     # 리타게팅 노드 (src/retarget 사용)
-│   ├── teleop_msgs/         # robot_control 과 공유하는 메시지·서비스 (SetMode 등)
+│   ├── teleop_msgs/         # robot_control 과 공유하는 인터페이스 중 SetMode 서비스
 │   └── rby1_description/    # RB-Y1·Inspire 손 URDF·메시, 로봇 관절 상태 중계
 ├── scripts/                 # 실행·종료·네트워크 설정 스크립트
+├── patches/                 # 외부 저장소(FAH) 패치
 ├── checkpoints/             # 모델 가중치 (git 제외)
 └── logs/                    # 실행 로그 (git 제외)
 ```
@@ -48,14 +49,17 @@ git clone -b vision https://github.com/t0mark/<저장소 이름>.git vision_tele
 cd vision_teleop
 ```
 
-FAB·FAH는 외부 저장소라 이 저장소에 포함돼 있지 않습니다. `src/`에 따로 받고 검증한 commit으로 맞춥니다.
+FAB·FAH는 외부 저장소라 이 저장소에 포함돼 있지 않습니다. `src/`에 따로 받고 검증한 commit으로 맞춥니다. 이미지에는 들어가지 않고 실행 시 마운트되므로, 이미지 빌드는 FAB·FAH 없이도 됩니다.
 
 ```bash
 git clone https://github.com/noahcao/FAB src/FAB
 git -C src/FAB checkout 181e5bdc026cafa6144737a0a3984a13dfbb688f
 git clone https://github.com/noahcao/FAH src/FAH
 git -C src/FAH checkout 4c0902aab99edc3d2d20f0faa95b255783dd3913
+patch -d src/FAH -p1 < patches/fah_place_2d.patch
 ```
+
+`patches/fah_place_2d.patch`는 FAH 손 피팅의 2D 정렬(`fah.mhr_fit.place_2d`)이 OpenCV 4.x에서도 동작하도록 `solvePnP` 입력 형상을 (3, 1)로 맞춥니다(pose 이미지는 cv_bridge 때문에 numpy 1.x, OpenCV 4.10 고정).
 
 ### 3. 이미지 빌드, 컨테이너 기동
 
@@ -163,21 +167,43 @@ docker compose -f docker/compose.yml down
 
 - 모든 컨테이너가 `network_mode: host`, `ROS_DOMAIN_ID=0`, Fast DDS(`docker/fastdds_lan.xml`)를 씁니다. `--dev` 실행 노드만 `ROS_DOMAIN_ID=1`을 씁니다.
 - utils·pose는 시작할 때 마운트된 `ros/`를 컨테이너 안 `/root/ros_ws`에 빌드합니다.
-- pose는 `src/`를 마운트하고 FAB·FAH·retarget을 편집 모드(pip -e)로 설치해 두므로 `src/` 수정은 노드 재시작만으로 반영됩니다.
-- utils도 viz 노드의 몸통 좌표계 계산을 위해 `src/retarget`을 마운트하고 편집 모드로 설치해 둡니다.
+- pose는 `src/`를 마운트하고 컨테이너 시작 시 FAB·FAH·retarget을 편집 모드(pip -e)로 설치하므로 `src/` 수정은 노드 재시작만으로 반영됩니다. 이미지에는 의존 라이브러리만 들어 있습니다. FAB·FAH가 같은 최상위 패키지 `bench`를 갖고 있어 `PYTHONPATH`로는 함께 import할 수 없습니다.
+- utils도 viz 노드의 몸통 좌표계 계산을 위해 `src/retarget`을 마운트하고 `PYTHONPATH`로 import합니다.
 - `torch.compile` 캐시는 `checkpoints/torch_compile_cache/`에 저장됩니다. 처음 실행하면 FAB 컴파일에 2분가량 걸리고, 이후에는 약 40초면 준비됩니다.
 
 ## ROS 인터페이스
 
+### 포즈 추정 (utils → pose → teleop, viz)
+
 | 이름 | 타입 | 설명 |
 |---|---|---|
-| `/pose/camera/color/image_raw` | `sensor_msgs/Image` | 포즈 추정용 RealSense 컬러 영상 (640x480) |
-| `/pose/bodies` | `pose_msgs/BodyPoseArray` | 대상 1명 전신, MHR70 관절 70점 3D·2D (카메라 좌표 [m]) |
-| `/pose/hands` | `pose_msgs/HandPoseArray` | 좌/우 손 21점 3D·2D (카메라 좌표 [m]) |
-| `/robot/joint_target` | `sensor_msgs/JointState` | 팔 14 + 머리 2 관절 목표 (joint 모드) |
-| `/robot/hand_target` | `sensor_msgs/JointState` | Inspire 손 관절 목표 |
-| `/robot/start`, `/robot/stop`, `/robot/ready` | `std_srvs/Trigger` | 로봇 제어 시작·해제·ready 자세 복귀 |
-| `/robot/{left,right}/set_control_mode` | `teleop_msgs/SetMode` | 팔 제어 모드 전환 (teleop은 joint 모드로 설정) |
+| `/pose/camera/color/image_raw`, `.../camera_info` | `sensor_msgs/Image`, `CameraInfo` | 포즈 추정용 RealSense 컬러 영상 (640x480), 내부 파라미터 |
+| `/pose/bodies` | `pose_msgs/BodyPoseArray` | 대상 1명 전신, MHR70 관절 70점 3D·2D (카메라 좌표 [m]), `track_id` |
+| `/pose/hands` | `pose_msgs/HandPoseArray` | 좌/우 손 최대 1개씩, 21점 3D·2D (카메라 좌표 [m]) |
+
+### 로봇 인터페이스 (teleop ↔ robot_control)
+
+| 방향 | 이름 | 타입 | 설명 |
+|---|---|---|---|
+| teleop → 로봇 | `/robot/joint_target` | `sensor_msgs/JointState` | `{left,right}_arm_0~6` + `head_0`, `head_1` 관절 목표 [rad] (팔 joint 모드) |
+| teleop → 로봇 | `/robot/hand_target` | `sensor_msgs/JointState` | `{side}_{little,ring,middle,index,thumb_bend,thumb_rotate}` Inspire 각도 0~1000 (1000 = 펼침) |
+| 로봇 → teleop | `/robot/control_state` | `std_msgs/String` (JSON, 마지막 값 유지) | `{mode: idle·returning·following, sync_epoch, arm_modes: {left, right: cartesian·joint}, disarm_reason}` |
+| 로봇 → teleop | `/robot/joint_states` | `sensor_msgs/JointState` | 로봇 관절 측정값 [rad] (머리 기준, 제자리 유지) |
+| 로봇 → teleop | `/robot/joint_commands` | `sensor_msgs/JointState` | 로봇 관절 명령값 [rad] (제어 중 제자리 유지) |
+| teleop → 로봇 | `/robot/ready` | `std_srvs/Trigger` | 대상 사람 변경·재검출·놓침 시 ready 자세 복귀 |
+| teleop → 로봇 | `/robot/{left,right}/set_control_mode` | `teleop_msgs/SetMode` | 팔 제어 모드 전환 (teleop은 joint 모드로 설정) |
+| run_*.sh → 로봇 | `/robot/start`, `/robot/stop` | `std_srvs/Trigger` | 로봇 제어 시작·해제 |
+
+손가락 값 단위: `/robot/hand_target`은 Inspire 각도 0~1000(1000 = 펼침)이고, robot_control이 `굽힘 = 1 − 값/1000`으로 바꿔 `/hand/*` 토픽에서는 굽힘 0(펼침)~1(굽힘)로 씁니다.
+
+### 시각화 (utils)
+
+| 이름 | 타입 | 설명 |
+|---|---|---|
+| `/hand/joint_states` | `sensor_msgs/JointState` | robot_control 손 측정값, `{side}_{손가락}` 굽힘 0~1 |
+| `/rby1/joint_states` | `sensor_msgs/JointState` | `/robot/joint_states` + `/hand/joint_states` → URDF 관절각 (robot_state_publisher 입력) |
+| `/pose/overlay` | `sensor_msgs/Image` | 2D 키포인트 오버레이 영상 |
+| `/pose/markers` | `visualization_msgs/MarkerArray` | 3D 키포인트 마커 (`human` 프레임 = 사람 몸통 좌표계, 로봇 옆 배치) |
 
 ## 문제 해결
 

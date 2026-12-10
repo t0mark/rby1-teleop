@@ -1,0 +1,11 @@
+--- a/fah/mhr_fit.py
++++ b/fah/mhr_fit.py
+@@ -790,7 +790,7 @@
+ 
+     c = np.asarray(joints, np.float64)[0].copy()
+     ok, rv, tv = cv2.solvePnP(np.asarray(joints, np.float64) - c, np.ascontiguousarray(np.asarray(uv, np.float64)), np.asarray(K, np.float64), None,
+-                              rvec=np.zeros(3), tvec=c.copy(), useExtrinsicGuess=True, flags=cv2.SOLVEPNP_ITERATIVE)
++                              rvec=np.zeros((3, 1)), tvec=c.reshape(3, 1).copy(), useExtrinsicGuess=True, flags=cv2.SOLVEPNP_ITERATIVE)
+     if not ok or not np.isfinite(tv).all() or tv[2, 0] <= 0.05:
+         return None
+     return cv2.Rodrigues(rv)[0], tv.reshape(3), c

@@ -1,7 +1,9 @@
 """MANO 21점 손 키포인트를 Inspire Hand(RH56) 6자유도 명령(0~1000)으로 리타게팅한다.
 
-dex-retargeting 벡터 방식(MCP 기준 설정)을 쓴다.
+dex-retargeting DexPilot 방식(손끝끼리 벡터 + 손목 → 손끝 벡터, 집기 거리 보정)과 저역통과 필터를 쓴다.
 왼손은 좌우 반전해 오른손 형상으로 바꾼 뒤 같은 오른손 설정으로 리타게팅한다 (Inspire 왼손은 오른손의 거울상).
+DexPilot 은 손목 → 손끝 거리를 맞추므로, 사람 손을 손가락별로 로봇 손 비율(손목 → MCP, MCP → 손끝 길이)로 바꿔 넣는다
+(Inspire 는 새끼도 다른 손가락과 길이가 같아, 사람 비율 그대로면 새끼를 펴도 로봇 새끼가 굽은 채로 남음).
 """
 import numpy as np
 from dex_retargeting.retargeting_config import RetargetingConfig
@@ -16,6 +18,16 @@ INSPIRE_ACTUATORS = [
     ('thumb_rotate', 'thumb_proximal_yaw_joint', 1.308),
 ]
 INSPIRE_COMMAND_MAX = 1000
+
+# 손가락별 사람 21점 인덱스(MCP·PIP·DIP·손끝)와 로봇 링크(MCP 원점, 손끝)
+FINGER_CHAINS = [
+    ((1, 2, 3, 4), 'thumb_proximal_base', 'thumb_tip'),
+    ((5, 6, 7, 8), 'index_proximal', 'index_tip'),
+    ((9, 10, 11, 12), 'middle_proximal', 'middle_tip'),
+    ((13, 14, 15, 16), 'ring_proximal', 'ring_tip'),
+    ((17, 18, 19, 20), 'pinky_proximal', 'pinky_tip'),
+]
+ROBOT_WRIST_LINK = 'base'
 
 # dex-retargeting 손 좌표계(operator) → MANO 오른손 좌표계 회전
 OPERATOR_TO_MANO_RIGHT = np.array([[0, 0, -1], [-1, 0, 0], [0, 1, 0]], dtype=np.float64)
@@ -41,6 +53,12 @@ class InspireHandRetargeter:
         self._actuator_joint_indices = [joint_names.index(joint_name) for _, joint_name, _ in INSPIRE_ACTUATORS]
         self._actuator_max_angles = np.array([max_angle for _, _, max_angle in INSPIRE_ACTUATORS])
 
+        # 로봇 손 비율: 손가락별 (손목 → MCP, MCP → 손끝) 길이 [m] (관절 0 = 펼친 자세)
+        self._robot_finger_lengths = self.compute_robot_finger_lengths(right_retargeter.optimizer.robot)
+        self.log('로봇 손 비율 (손목→MCP, MCP→손끝) [cm]: ' + ', '.join(
+            f'{robot_tip_link.split("_")[0]} {palm_length * 100:.1f}/{finger_length * 100:.1f}'
+            for (_, _, robot_tip_link), (palm_length, finger_length) in zip(FINGER_CHAINS, self._robot_finger_lengths)))
+
         self.log(f'손 리타게팅 설정: {config_path} (scaling {retargeting_config.scaling_factor}, '
                  f'low_pass {retargeting_config.low_pass_alpha}, type {self._retargeting_type})')
 
@@ -56,10 +74,10 @@ class InspireHandRetargeter:
         if side == 'left':
             keypoints = keypoints * np.array([-1.0, 1.0, 1.0])
 
-        # 손목 원점 + 손 좌표계 정렬 (MANO 오른손 기준)
-        hand_points = self.to_mano_frame(keypoints)
+        # 손목 원점 + 손 좌표계 정렬 (MANO 오른손 기준) + 로봇 손 비율로 변환
+        hand_points = self.to_robot_proportions(self.to_mano_frame(keypoints))
 
-        # 리타게팅 입력 (벡터 방식: 원점 링크 → 끝 링크 벡터)
+        # 리타게팅 입력 (벡터·DexPilot 방식: 원점 링크 → 끝 링크 벡터)
         if self._retargeting_type == 'POSITION':
             reference_value = hand_points[self._human_indices, :]
         else:
@@ -72,6 +90,31 @@ class InspireHandRetargeter:
         if side == 'left' and self._flip_left_thumb_rotate:
             commands[5] = INSPIRE_COMMAND_MAX - commands[5]
         return commands
+
+    def compute_robot_finger_lengths(self, robot):
+        """로봇 손 펼친 자세 FK 로 손가락별 (손목 → MCP, MCP → 손끝) 길이 [m] 목록을 구한다."""
+        robot.compute_forward_kinematics(np.zeros(robot.dof))
+        wrist_position = robot.get_link_pose(robot.get_link_index(ROBOT_WRIST_LINK))[:3, 3]
+        finger_lengths = []
+        for _, robot_mcp_link, robot_tip_link in FINGER_CHAINS:
+            mcp_position = robot.get_link_pose(robot.get_link_index(robot_mcp_link))[:3, 3]
+            tip_position = robot.get_link_pose(robot.get_link_index(robot_tip_link))[:3, 3]
+            finger_lengths.append((np.linalg.norm(mcp_position - wrist_position), np.linalg.norm(tip_position - mcp_position)))
+        return finger_lengths
+
+    def to_robot_proportions(self, hand_points):
+        """손가락별로 손목 → MCP 길이와 MCP → 손끝 마디 길이 합을 로봇 값에 맞춘다 (마디 방향·굽힘은 유지)."""
+        scaled_points = hand_points.copy()
+        for (human_indices, _, _), (robot_palm_length, robot_finger_length) in zip(FINGER_CHAINS, self._robot_finger_lengths):
+            # 손목 → MCP: 방향 유지, 길이만 로봇 값
+            palm_vector = hand_points[human_indices[0]] - hand_points[0]
+            scaled_points[human_indices[0]] = hand_points[0] + palm_vector * (robot_palm_length / np.linalg.norm(palm_vector))
+
+            # MCP → 손끝 마디: 마디 길이 합이 로봇 손가락 길이가 되도록 같은 배율
+            segment_vectors = np.diff(hand_points[list(human_indices)], axis=0)
+            finger_ratio = robot_finger_length / np.sum(np.linalg.norm(segment_vectors, axis=1))
+            scaled_points[list(human_indices[1:])] = scaled_points[human_indices[0]] + np.cumsum(segment_vectors * finger_ratio, axis=0)
+        return scaled_points
 
     def to_mano_frame(self, keypoints):
         """손목을 원점으로 옮기고 손바닥(손목, 검지 MCP, 중지 MCP) 평면 기준 좌표계로 회전한다."""

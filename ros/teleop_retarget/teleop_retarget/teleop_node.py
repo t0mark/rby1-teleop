@@ -1,8 +1,9 @@
 """텔레옵 리타게팅 노드: 추정된 사람 포즈(/pose/bodies, /pose/hands)를 RBY1 로봇 제어 입력으로 바꿔 발행한다.
 
-  팔:  FAB 상완·전완 방향 + FAB 손(MHR70 손가락 뿌리) 회전 → 해석적 IK → /robot/joint_target (팔 14관절, 팔 제어 모드 joint)
+  팔:  FAB 어깨 기준 손목 위치(팔 길이 비율) + FAH 손목 회전(손이 안 잡히면 FAB 손가락 뿌리로 계산) → 해석적 IK
+       → /robot/joint_target (팔 14관절, 팔 제어 모드 joint)
   머리: FAB 얼굴 관절(코·귀) 방향 변화량 → /robot/joint_target (head_0, head_1, 팔과 같은 메시지)
-  손:  FAH 21점 → dex-retargeting → /robot/hand_target (JointState, Inspire 0~1000)
+  손:  FAH 21점 → dex-retargeting DexPilot → /robot/hand_target (JointState, Inspire 0~1000)
 팔은 매 프레임 사람 자세만으로 관절각을 정한다 (동기화 기준·변화량 누적 없음). 팔·머리 모두 필터 없이 매 프레임 값을 그대로 쓴다.
 로봇 팔 제어 모드가 joint 가 아니면 /robot/{side}/set_control_mode 로 joint 를 요청한다.
 팔/머리는 로봇이 following 상태일 때만 사람 포즈로 보내고, sync_epoch 가 바뀌거나 사람을 놓쳤다 다시 찾으면 머리 기준을 다시 잡는다.
@@ -25,6 +26,7 @@ from ament_index_python.packages import get_package_share_directory
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
@@ -60,7 +62,7 @@ class TeleopNode(Node):
 
         # 파라미터 선언
         default_hand_config = os.path.join(
-            get_package_share_directory('teleop_retarget'), 'config', 'inspire_hand_right_mcp.yml')
+            get_package_share_directory('teleop_retarget'), 'config', 'inspire_hand_right_dexpilot.yml')
         default_robot_urdf_dir = os.path.join(get_package_share_directory('rby1_description'), 'urdf')
         default_robot_urdf = os.path.join(default_robot_urdf_dir, 'rby1_inspire.urdf')
         self.declare_parameter('body_topic', '/pose/bodies')
@@ -126,6 +128,9 @@ class TeleopNode(Node):
 
         # 사람 상태 (마지막 전신 수신 시각)
         self._last_body_time = 0.0
+
+        # FAH 손목 회전 {side: (카메라 좌표 회전 행렬, 수신 시각)} (팔 손 회전용)
+        self._fah_wrist_rotations = {}
 
         # 마지막으로 추종한 대상 사람 ID (바뀌면 로봇을 ready 자세로)
         self._followed_track_id = None
@@ -239,7 +244,15 @@ class TeleopNode(Node):
                 time.time())
 
     def hand_callback(self, hand_array_msg):
-        """보이는 손만 Inspire 명령으로 리타게팅해 발행한다."""
+        """FAH 손목 회전을 손별로 저장하고(팔 손 회전용), 보이는 손만 Inspire 명령으로 리타게팅해 발행한다."""
+        # 손별 FAH 손목 회전 저장
+        receive_time = time.time()
+        for hand_pose in hand_array_msg.hands:
+            orientation = hand_pose.wrist_pose.orientation
+            self._fah_wrist_rotations[hand_pose.side] = (
+                Rotation.from_quat([orientation.x, orientation.y, orientation.z, orientation.w]).as_matrix(),
+                receive_time)
+
         if not self._hand_retargeter:
             return
 
@@ -362,10 +375,12 @@ class TeleopNode(Node):
         joint_names = []
         joint_positions = []
 
-        # 팔: 사람 자세 → 팔 관절각
+        # 팔: 사람 자세 + FAH 손목 회전(최근 값만) → 팔 관절각
         if self._enable_arm:
             for side in ARM_SIDES:
-                joint_angles = self._arm_retargeters[side].compute_joint_angles(joints_3d, torso_rotation)
+                wrist_rotation = self.recent_fah_wrist_rotation(side, receive_time)
+                joint_angles = self._arm_retargeters[side].compute_joint_angles(
+                    joints_3d, torso_rotation, wrist_rotation)
                 joint_names += self._arm_ik.arm_joint_names(side)
                 joint_positions += [float(angle) for angle in joint_angles]
             self._publish_counts['arm'] += 1
@@ -387,6 +402,13 @@ class TeleopNode(Node):
         joint_target_msg.name = joint_names
         joint_target_msg.position = joint_positions
         self._joint_target_publisher.publish(joint_target_msg)
+
+    def recent_fah_wrist_rotation(self, side, receive_time):
+        """human_lost_timeout 안에 받은 FAH 손목 회전(카메라 좌표), 없으면 None."""
+        wrist_rotation = self._fah_wrist_rotations.get(side)
+        if wrist_rotation is None or receive_time - wrist_rotation[1] > self._human_lost_timeout:
+            return None
+        return wrist_rotation[0]
 
     def compute_head_target(self, joints_3d, receive_time):
         """FAB 얼굴 관절 머리 방향 → 로봇 head_0(yaw), head_1(pitch) 목표 (머리 기준을 아직 못 잡았으면 None)."""
@@ -438,14 +460,16 @@ class TeleopNode(Node):
         if elapsed < self._log_interval:
             return
 
-        # 팔별 마지막 자세 오차 (로봇 FK 대 사람 방향 [deg])
+        # 팔별 마지막 자세 오차 (로봇 FK 대 목표: 손목 위치 [cm], 방향 [deg]) 와 손 회전 출처
         pose_error_texts = []
         for side in ARM_SIDES:
-            pose_error = self._arm_retargeters[side].last_pose_error
+            arm_retargeter = self._arm_retargeters[side]
+            pose_error = arm_retargeter.last_pose_error
             if pose_error is not None:
                 pose_error_texts.append(
-                    f'{side} 상완 {np.rad2deg(pose_error["upper_arm"]):.0f}° 전완 {np.rad2deg(pose_error["forearm"]):.0f}° '
-                    f'손가락 {np.rad2deg(pose_error["finger"]):.0f}° 손바닥 {np.rad2deg(pose_error["palm"]):.0f}°')
+                    f'{side}({arm_retargeter.hand_rotation_source}) 손목 {pose_error["hand_position"] * 100:.1f}cm '
+                    f'손가락 {np.rad2deg(pose_error["finger"]):.0f}° 손바닥 {np.rad2deg(pose_error["palm"]):.0f}° '
+                    f'상완 {np.rad2deg(pose_error["upper_arm"]):.0f}° 전완 {np.rad2deg(pose_error["forearm"]):.0f}°')
 
         rates = {name: count / elapsed for name, count in self._publish_counts.items()}
         self.get_logger().info(
