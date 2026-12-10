@@ -43,13 +43,17 @@ x-operator-build: &operator-build
     # teleop_msgs 인터페이스 패키지
     ros_pkgs: ../ros
 
-# 로봇 제어 이미지 빌드 (teleop_msgs를 추가 빌드 컨텍스트로 받는다)
+# 로봇 제어 이미지 빌드 (teleop_msgs·teleop 코드·assets를 추가 빌드 컨텍스트로 받는다)
 x-robot-build: &robot-build
   context: .
   dockerfile: robot.Dockerfile
   additional_contexts:
     # teleop_msgs 인터페이스 패키지
     ros_pkgs: ../ros
+    # teleop 코드
+    teleop_src: ../teleop
+    # 로봇 모델(URDF·메시)·시각화 에셋
+    assets: ../assets
 
 services:
   # 웹 클라이언트 HTTPS·WebRTC 접속, 팔·머리 리타게팅, robot 서비스 중계 (로그: logs/vr.log)

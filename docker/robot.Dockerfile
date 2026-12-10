@@ -2,7 +2,7 @@
 # 구성: RoboStack ROS 2 Jazzy(conda) + Pinocchio/CasADi + Pink(팔 IK)
 #       + rby1-sdk(로봇 gRPC) + pymodbus(Inspire 손) + pyrealsense2(D455) + Pillow(카메라 영상 JPEG 압축)
 #       + teleop_msgs(ros/teleop_msgs를 추가 빌드 컨텍스트로 받아 colcon 빌드)
-# RBY1 모델(URDF·GLB)은 저장소 assets/rby1a를 마운트해 쓴다
+#       + teleop 코드·assets(추가 빌드 컨텍스트, 저장소를 마운트하면 마운트가 우선)
 
 # 로봇 제어 API(rby1-sdk) 버전
 ARG RBY1_SDK_VERSION=0.9.1
@@ -76,6 +76,10 @@ RUN cd /opt/ros_ws \
 COPY ros_entrypoint.sh /ros_entrypoint.sh
 RUN chmod +x /ros_entrypoint.sh
 ENTRYPOINT ["/ros_entrypoint.sh"]
+
+# teleop 코드·로봇 모델(URDF·메시) 포함 (저장소 마운트 없이 이미지만으로 실행)
+COPY --from=teleop_src . /workspace/teleop
+COPY --from=assets . /workspace/assets
 
 WORKDIR /workspace
 
