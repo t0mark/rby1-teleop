@@ -12,6 +12,9 @@
         status (String JSON)        {device, hands: {left, right: {ready, frozen, errors, temperature}}}
 장면 (/sim/*)
   서비스 reset_scene (Trigger)        블록을 처음 위치로
+베이스 (control 노드 /robot/control_state 구독)
+  following 이면 테이블 앞(base_follow_position), 그 외(대기·ready 복귀)면 base_retreat_distance 만큼 뒤로 물러나
+  ready 복귀 경로가 테이블에 닿지 않게 한다
 스트림이 열린 뒤 command_timeout 동안 몸 관절 목표가 없으면 스트림을 닫고 제자리에 선다.
 물리는 메인 스레드에서 실시간으로 진행하고, ROS 콜백은 별도 스레드에서 돈다.
 """
@@ -65,17 +68,25 @@ class SimNode(Node):
         self.declare_parameter('show_viewer', True)
         self.declare_parameter('viewer_rate', 60.0)
         self.declare_parameter('log_interval', 5.0)
+        self.declare_parameter('base_follow_position', 0.0)
+        self.declare_parameter('base_retreat_distance', 0.4)
 
         self._command_timeout = self.get_parameter('command_timeout').value
         self._show_viewer = self.get_parameter('show_viewer').value
         self._viewer_rate = self.get_parameter('viewer_rate').value
         self._log_interval = self.get_parameter('log_interval').value
+        self._base_follow_position = self.get_parameter('base_follow_position').value
+        self._base_retreat_position = self._base_follow_position - self.get_parameter('base_retreat_distance').value
 
-        # MuJoCo 장면
+        # MuJoCo 장면 (베이스는 물러난 위치에서 시작)
         self._world = MujocoWorld(
             self.get_parameter('scene_file').value,
             np.array(self.get_parameter('initial_body_positions').value, dtype=float),
+            self._base_retreat_position,
             self.get_logger())
+
+        # 마지막으로 받은 제어 상태 (베이스 이동 판단용, 받기 전 None)
+        self._control_mode = None
 
         # 로봇 본체 상태: 제어 준비(제어 관리자 활성), 스트림 열림, 마지막 몸 관절 목표 수신 시각
         self._control_prepared = False
@@ -107,6 +118,9 @@ class SimNode(Node):
         # 장면 초기화 서비스
         self.create_service(Trigger, '/sim/reset_scene', self.reset_scene_callback)
 
+        # 제어 상태 구독 (베이스 앞뒤 이동)
+        self.create_subscription(String, '/robot/control_state', self.control_state_callback, LATCHED_QOS)
+
         # 발행·감시 주기
         self.create_timer(1.0 / self.get_parameter('joint_state_rate').value, self.publish_robot_state)
         self.create_timer(1.0 / self.get_parameter('hand_state_rate').value, self.publish_hand_state)
@@ -115,7 +129,8 @@ class SimNode(Node):
 
         self.get_logger().info(
             f'시뮬 노드 준비: /robot/hw/* (몸 {len(BODY_JOINT_NAMES)}관절), /hand/* (손 {len(HAND_SIDES)}개), '
-            f'/sim/reset_scene, 명령 끊김 {self._command_timeout:.2f}s, 뷰어 {self._show_viewer}')
+            f'/sim/reset_scene, 명령 끊김 {self._command_timeout:.2f}s, 뷰어 {self._show_viewer}, '
+            f'베이스 following {self._base_follow_position:+.2f} m / 그 외 {self._base_retreat_position:+.2f} m')
 
     @property
     def world(self):
@@ -199,6 +214,22 @@ class SimNode(Node):
             if all(key in commands for key in finger_keys):
                 self._world.set_hand_bends(side, [commands[key] for key in finger_keys])
         self._statistics['hand_command'] += 1
+
+    def control_state_callback(self, state_msg):
+        """제어 상태가 바뀌면 베이스 목표를 바꾼다 (following: 테이블 앞, 그 외: 뒤로 물러남)."""
+        try:
+            control_mode = json.loads(state_msg.data).get('mode')
+        except (json.JSONDecodeError, AttributeError):
+            self.get_logger().warn(f'제어 상태 해석 실패: {state_msg.data!r}')
+            return
+        if control_mode == self._control_mode:
+            return
+        self._control_mode = control_mode
+
+        # 베이스 목표 전환
+        base_target = self._base_follow_position if control_mode == 'following' else self._base_retreat_position
+        self._world.set_base_target(base_target)
+        self.get_logger().info(f'제어 상태 {control_mode} → 베이스 {base_target:+.2f} m 로 이동')
 
     def reset_scene_callback(self, request, response):
         """블록을 처음 위치로 되돌린다."""
@@ -284,7 +315,8 @@ class SimNode(Node):
         rates = {name: count / elapsed for name, count in self._statistics.items()}
         self.get_logger().info(
             f'[시뮬] 실시간 비율 {real_time_factor:.2f} (물리 {rates["physics_step"]:.0f} Hz) | 스트림 {streaming} | '
-            f'목표 Hz: 몸 {rates["body_command"]:.1f} (무시 {rates["ignored_command"]:.1f}), 손 {rates["hand_command"]:.1f}')
+            f'목표 Hz: 몸 {rates["body_command"]:.1f} (무시 {rates["ignored_command"]:.1f}), 손 {rates["hand_command"]:.1f} | '
+            f'베이스 {self._world.base_position():+.2f} m')
         self._statistics = {name: 0 for name in self._statistics}
         self._last_log_time = now
         self._last_log_sim_time = sim_time

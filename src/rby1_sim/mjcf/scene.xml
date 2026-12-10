@@ -28,6 +28,9 @@
     <default class="block">
       <geom type="box" size="0.02 0.02 0.02" mass="0.05" contype="1" conaffinity="3" friction="1.2 0.02 0.001" condim="6"/>
     </default>
+    <default class="base_servo">
+      <position kp="3000" kv="1300" inheritrange="1"/>
+    </default>
     <default class="torso_servo">
       <position kp="4000" kv="400" inheritrange="1"/>
     </default>
@@ -90,6 +93,7 @@
 
   <!-- 관절 서보 (액추에이터 이름 = 관절 이름) -->
   <actuator>
+    <position name="base_x" joint="base_x" class="base_servo"/>
     <position name="torso_0" joint="torso_0" class="torso_servo"/>
     <position name="torso_1" joint="torso_1" class="torso_servo"/>
     <position name="torso_2" joint="torso_2" class="torso_servo"/>

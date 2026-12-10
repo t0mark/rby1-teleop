@@ -17,6 +17,9 @@ BODY_JOINT_NAMES = (
     + tuple(f'left_arm_{index}' for index in range(7))
     + ('head_0', 'head_1'))
 
+# 베이스 앞뒤 이동 관절·서보 이름 (테이블에서 물러나기·다가가기)
+BASE_JOINT_NAME = 'base_x'
+
 # 손 구분, Inspire 손가락 순서
 HAND_SIDES = ('left', 'right')
 FINGER_NAMES = ('little', 'ring', 'middle', 'index', 'thumb_bend', 'thumb_rotate')
@@ -35,7 +38,7 @@ NEWTON_TO_GRAM = 1000.0 / 9.81
 class MujocoWorld:
     """MuJoCo 모델·데이터를 소유하고 서보 목표 설정, 물리 진행, 측정값 조회를 락으로 보호한다."""
 
-    def __init__(self, scene_path, initial_body_positions, logger):
+    def __init__(self, scene_path, initial_body_positions, initial_base_position, logger):
         self._logger = logger
         self._lock = threading.Lock()
 
@@ -49,6 +52,10 @@ class MujocoWorld:
         self._body_qvel_addresses = np.array(
             [self._model.jnt_dofadr[self._model.joint(name).id] for name in BODY_JOINT_NAMES])
         self._body_actuator_ids = np.array([self._model.actuator(name).id for name in BODY_JOINT_NAMES])
+
+        # 베이스 앞뒤 관절 qpos 주소, 서보 번호
+        self._base_qpos_address = self._model.jnt_qposadr[self._model.joint(BASE_JOINT_NAME).id]
+        self._base_actuator_id = self._model.actuator(BASE_JOINT_NAME).id
 
         # 손별 손가락 관절 (굽힘 순서대로: 네 손가락 근위, 엄지 굽힘 = thumb_distal, 엄지 회전 = thumb_yaw)
         self._finger_joint_names = {
@@ -68,7 +75,9 @@ class MujocoWorld:
                    self._model.sensor_adr[self._model.sensor(f'{side}_ft_torque').id])
             for side in HAND_SIDES}
 
-        # 초기 자세: 몸 관절, 손 펼침, 서보 목표도 같은 값
+        # 초기 자세: 베이스 위치, 몸 관절, 손 펼침, 서보 목표도 같은 값
+        self._data.qpos[self._base_qpos_address] = initial_base_position
+        self._data.ctrl[self._base_actuator_id] = initial_base_position
         self._data.qpos[self._body_qpos_addresses] = initial_body_positions
         self._data.ctrl[self._body_actuator_ids] = initial_body_positions
         for side in HAND_SIDES:
@@ -125,6 +134,16 @@ class MujocoWorld:
                 self._data.ctrl[self._body_actuator_ids[BODY_JOINT_NAMES.index(joint_name)]] = position
                 target_count += 1
         return target_count
+
+    def set_base_target(self, position):
+        """베이스 앞뒤 서보 목표 [m] 를 설정한다."""
+        with self._lock:
+            self._data.ctrl[self._base_actuator_id] = position
+
+    def base_position(self):
+        """베이스 앞뒤 측정 위치 [m] 를 반환한다."""
+        with self._lock:
+            return float(self._data.qpos[self._base_qpos_address])
 
     def hold_body_pose(self):
         """몸 관절 서보 목표를 현재 측정 자세로 맞춰 제자리에 세운다."""

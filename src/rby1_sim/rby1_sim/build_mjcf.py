@@ -31,6 +31,10 @@ ROBOT_CONAFFINITY = 1
 # 손목 힘 센서 링크 → site 이름
 FT_SENSOR_SITES = {'FT_sensor_R': 'right_ft_site', 'FT_sensor_L': 'left_ft_site'}
 
+# 베이스 앞뒤 이동 관절 (테이블에서 물러나기·다가가기용, 범위 [m])
+BASE_JOINT_NAME = 'base_x'
+BASE_JOINT_RANGE = '-0.5 0.5'
+
 # 메시 색을 읽지 못할 때 기본 색
 DEFAULT_MESH_RGBA = (0.7, 0.7, 0.7, 1.0)
 
@@ -177,6 +181,11 @@ def postprocess_robot_mjcf(mjcf_path, mesh_colors, floor_offset):
         root_position = np.array([float(value) for value in root_body.get('pos', '0 0 0').split()])
         root_position[2] -= floor_offset
         root_body.set('pos', ' '.join(f'{value:.6f}' for value in root_position))
+
+    # 최상위 몸체(베이스)에 앞뒤 슬라이드 관절 추가 (관성 바로 뒤)
+    base_body = root_bodies[0]
+    base_joint = ET.Element('joint', {'name': BASE_JOINT_NAME, 'type': 'slide', 'axis': '1 0 0', 'range': BASE_JOINT_RANGE})
+    base_body.insert(1, base_joint)
 
     ET.indent(mjcf_tree)
     mjcf_tree.write(mjcf_path, encoding='unicode')

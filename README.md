@@ -57,6 +57,9 @@ docker exec -it airlab_hw_sim bash -ic "ros2 launch rby1_sim sim.launch.py show_
 | `/hand/joint_states` | JointState | 출력 | 손가락 굽힘, effort = 손가락 힘 [g] (30 Hz) |
 | `/hand/status` | String(JSON) | 출력 | `{device: sim, hands: {...}}` |
 | `/sim/reset_scene` | Trigger | 서비스 | 블록 처음 위치로 되돌림 |
+| `/robot/control_state` | String(JSON) | 입력 | control 노드 제어 상태: `following`이면 베이스를 테이블 앞(0 m)으로, 그 외(대기·ready 복귀)면 0.4 m 뒤로 이동 |
+
+베이스 앞뒤 이동: 팔을 내린 자세에서 ready로 돌아올 때 관절 보간 경로의 손가락이 테이블 앞 모서리에 걸려 복귀가 멈추는 문제를 막는다. 로봇은 물러난 위치에서 시작하고, 제어 중(following)일 때만 테이블 앞으로 다가간다 (`config/sim.yaml`의 `base_follow_position`, `base_retreat_distance`).
 
 - 스트림 중 `command_timeout`(0.5 s) 동안 목표가 없으면 스트림을 닫고 자세를 유지한다 (실제 로봇 감시와 동일).
 - 처음 자세는 ready (0 자세에서 올라오면 손목이 테이블에 걸림).

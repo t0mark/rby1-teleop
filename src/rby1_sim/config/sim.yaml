@@ -20,3 +20,8 @@ sim_node:
     viewer_rate: 60.0
 
     log_interval: 5.0
+
+    # 베이스 앞뒤 위치 [m]: 제어 중(following)에는 테이블 앞, 그 외(대기·ready 복귀)에는 뒤로 물러나
+    # ready 복귀 경로(손가락 끝 최대 약 0.66 m 앞)가 테이블 앞 모서리(0.35 m)에 닿지 않게 한다
+    base_follow_position: 0.0
+    base_retreat_distance: 0.4
