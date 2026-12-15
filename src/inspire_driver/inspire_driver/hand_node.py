@@ -1,4 +1,4 @@
-"""Inspire 손 드라이버 노드: 양손 Inspire RH56E2(Modbus TCP)를 손 ROS 인터페이스(/hand/*)로 감싼다.
+"""Inspire 손 드라이버 노드: 양손 Inspire RH56E2(Modbus TCP)를 손 ROS 인터페이스(/rby1/hand/*)로 감싼다.
 
   구독  command (JointState)         {side}_{손가락} 굽힘 0(펼침)~1(굽힘)
   발행  joint_states (JointState)    측정 굽힘 0~1, effort = 손가락 힘 [g]
@@ -41,9 +41,9 @@ class InspireHandNode(Node):
         self._last_log_time = time.monotonic()
 
         # 측정·상태 발행자와 목표 구독
-        self._state_publisher = self.create_publisher(JointState, "/hand/joint_states", STREAM_QOS)
-        self._status_publisher = self.create_publisher(String, "/hand/status", LATCHED_QOS)
-        self.create_subscription(JointState, "/hand/command", self.hand_command_callback, STREAM_QOS)
+        self._state_publisher = self.create_publisher(JointState, "/rby1/hand/joint_states", STREAM_QOS)
+        self._status_publisher = self.create_publisher(String, "/rby1/hand/status", LATCHED_QOS)
+        self.create_subscription(JointState, "/rby1/hand/command", self.hand_command_callback, STREAM_QOS)
 
         # 측정 발행·상태 발행 타이머
         self.create_timer(1.0 / config.HAND_STATE_RATE_HZ, self.publish_hand_state)

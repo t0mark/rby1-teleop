@@ -1,12 +1,16 @@
-"""RB-Y1 드라이버 노드: rby1-sdk(gRPC) 로봇을 하드웨어 ROS 인터페이스(/robot/hw/*)로 감싼다.
+"""RB-Y1 드라이버 노드: rby1-sdk(gRPC) 로봇을 하드웨어 ROS 인터페이스(/rby1/*)로 감싼다.
 
   구독  joint_command (JointState)   몸 관절 목표 [rad] (position), 관절 속도 상한 [rad/s] (velocity, 선택)
                                      스트림이 열려 있을 때만 로봇에 보낸다
+        cmd_vel (Twist)             이동부 속도 linear.x·y [m/s], angular.z [rad/s]
+                                     Control Manager가 활성이면 이동부 스트림을 자동으로 연다
   발행  joint_states (JointState)    관절 측정 위치·속도·토크
-        status (String JSON)        {device, connected, streaming, power, emo_pressed, ready, control_manager, battery}
+        status (String JSON)        {device, connected, streaming, mobility_streaming, power, emo_pressed, ready,
+                                     control_manager, battery}
         {left,right}/ft_sensor (WrenchStamped) 손목 힘·토크
   서비스 prepare_control / start_stream / stop_stream (Trigger)  제어 준비(전원·서보·제어 관리자), 스트림 열기·닫기
 스트림이 열린 뒤 COMMAND_TIMEOUT_S 동안 목표가 없으면 스트림을 닫는다 (로봇은 서보가 잡은 채 현재 자세 유지).
+cmd_vel이 MOBILITY_TIMEOUT_S 동안 없으면 정지 명령을 MOBILITY_STOP_CYCLES 주기 보낸 뒤 이동부 스트림을 닫는다.
 """
 
 import json
@@ -15,7 +19,7 @@ import threading
 import time
 
 import rclpy
-from geometry_msgs.msg import WrenchStamped
+from geometry_msgs.msg import Twist, WrenchStamped
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
@@ -41,6 +45,8 @@ FT_SENSOR_FRAMES = {"right": "FT_sensor_R", "left": "FT_sensor_L"}
 # 명령 감시 확인 주기(초)와 연결 확인 주기(초)
 COMMAND_WATCHDOG_PERIOD_S = 0.02
 CONNECT_CHECK_PERIOD_S = 1.0
+# 이동부 스트림을 닫기 전에 정지(속도 0) 명령을 보내는 주기 수
+MOBILITY_STOP_CYCLES = 3
 
 
 class Rby1DriverNode(Node):
@@ -53,6 +59,12 @@ class Rby1DriverNode(Node):
         # 스트림 열기·전송·닫기 직렬화 락과 마지막 목표 수신 시각(monotonic)
         self._stream_lock = threading.Lock()
         self._last_command_time = 0.0
+        # 이동부 스트림 열기·전송·닫기 직렬화 락
+        self._mobility_lock = threading.Lock()
+        # 최신 cmd_vel (vx, vy, wz), 수신 시각(monotonic, 수신 전 -inf), 남은 정지 명령 주기 수
+        self._latest_velocity = (0.0, 0.0, 0.0)
+        self._last_cmd_vel_time = float("-inf")
+        self._stop_cycles_left = 0
         # 마지막 연결 시도 시각(monotonic, 시도 전에는 -inf)
         self._last_connect_attempt = float("-inf")
 
@@ -60,28 +72,32 @@ class Rby1DriverNode(Node):
         self._velocity_limits: dict[str, float] = {}
         self._missing_joint_logged = False
 
-        # 통계: 목표 전송·무시·전송 실패·측정 발행 횟수와 통계 시작 시각
-        self._statistics = {"command": 0, "ignored_command": 0, "send_failure": 0, "joint_state": 0}
+        # 통계: 목표 전송·무시·전송 실패, cmd_vel 수신·이동부 전송·전송 실패, 측정 발행 횟수와 통계 시작 시각
+        self._statistics = {
+            "command": 0, "ignored_command": 0, "send_failure": 0,
+            "cmd_vel": 0, "mobility_command": 0, "mobility_send_failure": 0,
+            "joint_state": 0,
+        }
         self._last_log_time = time.monotonic()
 
         # 측정·상태 발행자
-        self._joint_state_publisher = self.create_publisher(JointState, "/robot/hw/joint_states", STREAM_QOS)
-        self._status_publisher = self.create_publisher(String, "/robot/hw/status", LATCHED_QOS)
+        self._joint_state_publisher = self.create_publisher(JointState, "/rby1/joint_states", STREAM_QOS)
+        self._status_publisher = self.create_publisher(String, "/rby1/status", LATCHED_QOS)
         self._ft_sensor_publishers = {
-            side: self.create_publisher(WrenchStamped, f"/robot/hw/{side}/ft_sensor", STREAM_QOS)
+            side: self.create_publisher(WrenchStamped, f"/rby1/{side}/ft_sensor", STREAM_QOS)
             for side in FT_SENSOR_FRAMES
         }
 
         # 목표 구독
-        self.create_subscription(JointState, "/robot/hw/joint_command", self.joint_command_callback, STREAM_QOS)
+        self.create_subscription(JointState, "/rby1/joint_command", self.joint_command_callback, STREAM_QOS)
 
         # 제어 서비스 (블로킹 SDK 호출이 측정 발행·명령을 막지 않도록 별도 콜백 그룹)
         service_group = MutuallyExclusiveCallbackGroup()
-        self.create_service(Trigger, "/robot/hw/prepare_control", self.prepare_control_callback,
+        self.create_service(Trigger, "/rby1/prepare_control", self.prepare_control_callback,
                             callback_group=service_group)
-        self.create_service(Trigger, "/robot/hw/start_stream", self.start_stream_callback,
+        self.create_service(Trigger, "/rby1/start_stream", self.start_stream_callback,
                             callback_group=service_group)
-        self.create_service(Trigger, "/robot/hw/stop_stream", self.stop_stream_callback,
+        self.create_service(Trigger, "/rby1/stop_stream", self.stop_stream_callback,
                             callback_group=service_group)
 
         # 측정 발행·상태 발행·명령 감시 타이머
@@ -89,12 +105,19 @@ class Rby1DriverNode(Node):
         self.create_timer(1.0 / config.STATUS_RATE_HZ, self.publish_status)
         self.create_timer(COMMAND_WATCHDOG_PERIOD_S, self.check_command_timeout)
 
+        # cmd_vel 구독·이동부 명령 타이머 (몸 명령과 서로 막지 않도록 별도 콜백 그룹)
+        mobility_group = MutuallyExclusiveCallbackGroup()
+        self.create_subscription(Twist, "/rby1/cmd_vel", self.cmd_vel_callback, STREAM_QOS,
+                                 callback_group=mobility_group)
+        self.create_timer(1.0 / config.MOBILITY_RATE_HZ, self.send_mobility_command, callback_group=mobility_group)
+
         # 연결·재시도 타이머 (연결 시도가 블로킹이라 별도 콜백 그룹)
         self.create_timer(CONNECT_CHECK_PERIOD_S, self.connect_robot, callback_group=MutuallyExclusiveCallbackGroup())
 
         logger.info(
             f"rby1 드라이버 시작: {config.ROBOT_ADDRESS}, 측정 발행 {config.ROBOT_STATE_RATE_HZ:.0f} Hz, "
-            f"명령 끊김 {config.COMMAND_TIMEOUT_S:.2f}s"
+            f"명령 끊김 {config.COMMAND_TIMEOUT_S:.2f}s, 이동부 명령 {config.MOBILITY_RATE_HZ:.0f} Hz "
+            f"(끊김 {config.MOBILITY_TIMEOUT_S:.2f}s)"
         )
 
     # ── 연결 ────────────────────────────────────────────────────────────────
@@ -111,7 +134,7 @@ class Rby1DriverNode(Node):
 
     def shutdown_robot(self):
         """스트림을 닫고 로봇 연결을 끊는다 (서보·Control Manager는 유지). 반환값 없음."""
-        with self._stream_lock:
+        with self._stream_lock, self._mobility_lock:
             self._robot.disconnect()
 
     # ── 서비스 ──────────────────────────────────────────────────────────────
@@ -209,6 +232,60 @@ class Rby1DriverNode(Node):
         self._statistics["send_failure"] += 1
         self.publish_status()
 
+    # ── 이동부 ──────────────────────────────────────────────────────────────
+
+    def cmd_vel_callback(self, twist_msg: Twist):
+        """최신 이동부 속도와 수신 시각을 보관한다 (전송은 send_mobility_command). 반환값 없음."""
+        self._latest_velocity = (twist_msg.linear.x, twist_msg.linear.y, twist_msg.angular.z)
+        self._last_cmd_vel_time = time.monotonic()
+        self._statistics["cmd_vel"] += 1
+
+    def open_mobility_stream(self) -> bool:
+        """로봇이 연결돼 있고 Control Manager가 활성이면 이동부 스트림을 연다. 반환: 열렸는지."""
+        robot_status = self._robot.status()
+        if not robot_status["connected"] or robot_status.get("control_manager") != "Enabled":
+            return False
+        with self._mobility_lock:
+            is_opened = self._robot.start_mobility_stream()
+        self.publish_status()
+        return is_opened
+
+    def close_mobility_stream(self, reason: str):
+        """이동부 스트림이 열려 있으면 닫고 상태를 발행한다. 반환값 없음."""
+        with self._mobility_lock:
+            if not self._robot.mobility_streaming:
+                return
+            self._robot.stop_mobility_stream()
+        logger.info(f"이동부 스트림 닫힘 ({reason})")
+        self.publish_status()
+
+    def send_mobility_command(self):
+        """최신 cmd_vel을 이동부 스트림으로 보낸다 (끊기면 정지 명령을 보낸 뒤 스트림을 닫는다). 반환값 없음."""
+        # cmd_vel 신선도에 따라 보낼 속도 결정 (끊기면 정지 명령, 정지 주기가 끝나면 스트림 닫기)
+        is_fresh = time.monotonic() - self._last_cmd_vel_time <= config.MOBILITY_TIMEOUT_S
+        if is_fresh:
+            velocity = self._latest_velocity
+            self._stop_cycles_left = MOBILITY_STOP_CYCLES
+        elif self._robot.mobility_streaming and self._stop_cycles_left > 0:
+            velocity = (0.0, 0.0, 0.0)
+            self._stop_cycles_left -= 1
+        else:
+            self.close_mobility_stream(f"cmd_vel {config.MOBILITY_TIMEOUT_S:.2f}s 끊김")
+            return
+
+        # 스트림이 없으면 연다 (Control Manager가 활성이 아니면 건너뜀)
+        if not self._robot.mobility_streaming and not self.open_mobility_stream():
+            return
+
+        # 속도 전송 (실패하면 Rby1Robot이 이동부 스트림을 닫는다)
+        with self._mobility_lock:
+            is_sent = self._robot.send_velocity(*velocity, 1.0 / config.MOBILITY_RATE_HZ)
+        if is_sent:
+            self._statistics["mobility_command"] += 1
+            return
+        self._statistics["mobility_send_failure"] += 1
+        self.publish_status()
+
     # ── 발행 ────────────────────────────────────────────────────────────────
 
     def publish_robot_state(self):
@@ -259,10 +336,12 @@ class Rby1DriverNode(Node):
         battery = robot_status.get("battery", {})
         logger.info(
             f"[rby1] 연결 {robot_status['connected']} | 스트림 {robot_status['streaming']} | "
+            f"이동부 스트림 {robot_status['mobility_streaming']} | "
             f"제어 관리자 {robot_status.get('control_manager', '-')} | 비상정지 {robot_status.get('emo_pressed', '-')} | "
             f"배터리 {battery.get('level_percent', float('nan')):.0f}% | "
             f"목표 {rates['command']:.1f} Hz (무시 {rates['ignored_command']:.1f}, 실패 {rates['send_failure']:.1f}) | "
-            f"측정 발행 {rates['joint_state']:.1f} Hz"
+            f"cmd_vel {rates['cmd_vel']:.1f} Hz → 이동부 전송 {rates['mobility_command']:.1f} Hz "
+            f"(실패 {rates['mobility_send_failure']:.1f}) | 측정 발행 {rates['joint_state']:.1f} Hz"
         )
         self._statistics = {name: 0 for name in self._statistics}
         self._last_log_time = now
@@ -274,8 +353,8 @@ def main(args=None):
     rclpy.init(args=args)
     driver_node = Rby1DriverNode()
 
-    # 서비스·연결·나머지 콜백 그룹을 나눠 처리하는 실행기
-    executor = MultiThreadedExecutor(num_threads=3)
+    # 서비스·연결·이동부·나머지 콜백 그룹을 나눠 처리하는 실행기
+    executor = MultiThreadedExecutor(num_threads=4)
     executor.add_node(driver_node)
     try:
         executor.spin()

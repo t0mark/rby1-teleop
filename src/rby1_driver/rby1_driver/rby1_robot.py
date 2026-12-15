@@ -6,6 +6,7 @@
 명령: IK 관절각을 목표로 하는 스트림
     body = torso(6) + right_arm(7) + left_arm(7) 각각 JointImpedanceControlCommand, head(2) JointPositionCommand.
     관절 순서는 SDK 구성요소 순서(torso_0.., right_arm_0.., left_arm_0.., head_0..)대로 이름에서 조립한다.
+이동부: 몸 스트림과 별도의 이동부 스트림으로 SE2VelocityCommand(vx, vy, wz)를 보낸다.
 
 상태 콜백(SDK 스레드)은 최신 값 한 벌을 락으로 보호해 보관하고, 소비자는 스냅샷을 가져간다.
 """
@@ -27,6 +28,15 @@ _LEFT_ARM = [f"left_arm_{i}" for i in range(7)]
 _HEAD = [f"head_{i}" for i in range(2)]
 COMMAND_JOINT_NAMES = _TORSO + _RIGHT_ARM + _LEFT_ARM + _HEAD
 
+# 명령 스트림 우선순위: 몸(관절) 스트림, 이동부 스트림
+BODY_STREAM_PRIORITY = 3
+MOBILITY_STREAM_PRIORITY = 1
+# 이동부 명령 control_hold_time(초): 다음 명령이 늦어도 마지막 속도를 유지하는 시간
+MOBILITY_HOLD_TIME_S = 0.1
+# 이동부 가속 한계: 선가속 (x, y) [m/s²], 각가속 [rad/s²]
+MOBILITY_LINEAR_ACCELERATION_LIMIT = (10.0, 10.0)
+MOBILITY_ANGULAR_ACCELERATION_LIMIT = 10.0
+
 
 class Rby1Robot:
     """rby1-sdk 연결, 최신 관절 측정값, 명령 스트림을 소유한다."""
@@ -40,6 +50,7 @@ class Rby1Robot:
         self._rby = None
         self._robot = None
         self._stream = None
+        self._mobility_stream = None
         self._joint_names: list[str] = []
 
         # 최신 관절값(SDK 콜백 스레드와 공유)과 마지막 수신 시각(monotonic, 수신 전 0.0), 두절 로그 플래그
@@ -69,6 +80,11 @@ class Rby1Robot:
     def streaming(self) -> bool:
         """명령 스트림이 열려 있으면 True."""
         return self._stream is not None
+
+    @property
+    def mobility_streaming(self) -> bool:
+        """이동부 명령 스트림이 열려 있으면 True."""
+        return self._mobility_stream is not None
 
     @property
     def joint_names(self) -> list[str]:
@@ -198,10 +214,15 @@ class Rby1Robot:
             return dict(self._ft_sensors) if self._ft_sensors is not None else None
 
     def status(self) -> dict:
-        """하드웨어 상태 {connected, streaming, power, emo_pressed, ready, control_manager, battery}를 반환한다 (상태 수신 전이면 연결·스트림만)."""
+        """하드웨어 상태 {connected, streaming, mobility_streaming, power, emo_pressed, ready, control_manager, battery}를 반환한다 (상태 수신 전이면 연결·스트림만)."""
         with self._lock:
             hardware_status = dict(self._hardware_status)
-        return {"connected": self._connected, "streaming": self.streaming, **hardware_status}
+        return {
+            "connected": self._connected,
+            "streaming": self.streaming,
+            "mobility_streaming": self.mobility_streaming,
+            **hardware_status,
+        }
 
     # ── 제어 준비 ────────────────────────────────────────────────────────────
 
@@ -301,14 +322,17 @@ class Rby1Robot:
         rby = self._rby
         robot = self._robot
         try:
-            # 진행 중인 제어를 취소하고 제어 준비를 기다린 뒤 스트림 생성
-            if robot.get_control_manager_state().control_state != rby.ControlManagerState.ControlState.Idle:
+            # 이동부 스트림이 없을 때만 진행 중인 제어를 취소하고, 제어 준비를 기다린 뒤 스트림 생성
+            is_control_busy = (
+                robot.get_control_manager_state().control_state != rby.ControlManagerState.ControlState.Idle
+            )
+            if is_control_busy and not self.mobility_streaming:
                 logger.warning("진행 중인 제어 취소")
                 robot.cancel_control()
             if not robot.wait_for_control_ready(config.CONTROL_READY_TIMEOUT_MS):
                 logger.error("제어 준비 대기 시간 초과")
                 return False
-            self._stream = robot.create_command_stream()
+            self._stream = robot.create_command_stream(BODY_STREAM_PRIORITY)
             logger.info("명령 스트림 열림")
             return True
         except Exception as e:
@@ -394,6 +418,63 @@ class Rby1Robot:
             logger.warning(f"스트림 취소 중 예외: {e!r}")
         logger.info("명령 스트림 닫힘")
 
+    # ── 이동부 스트림 ────────────────────────────────────────────────────────
+
+    def start_mobility_stream(self) -> bool:
+        """이동부 명령 스트림을 연다 (진행 중인 몸 제어는 건드리지 않음). 반환: 성공 여부."""
+        if self._robot is None:
+            return False
+        try:
+            self._mobility_stream = self._robot.create_command_stream(MOBILITY_STREAM_PRIORITY)
+            logger.info(f"이동부 스트림 열림 (우선순위 {MOBILITY_STREAM_PRIORITY})")
+            return True
+        except Exception as e:
+            logger.error(f"이동부 스트림 생성 예외: {e!r}")
+            self._mobility_stream = None
+            return False
+
+    def send_velocity(self, linear_x: float, linear_y: float, angular_z: float, dt: float) -> bool:
+        """한 주기의 이동부 속도(vx, vy [m/s], wz [rad/s])를 보낸다. 반환: 성공 여부 (실패 시 이동부 스트림을 닫는다)."""
+        if self._mobility_stream is None:
+            return False
+
+        # SE2 속도 명령 조립과 전송
+        rby = self._rby
+        try:
+            velocity_command = (
+                rby.SE2VelocityCommandBuilder()
+                .set_command_header(rby.CommandHeaderBuilder().set_control_hold_time(MOBILITY_HOLD_TIME_S))
+                .set_velocity(np.array([linear_x, linear_y], dtype=np.float64), angular_z)
+                .set_minimum_time(dt * config.CONTROL_MIN_TIME_FACTOR)
+                .set_acceleration_limit(
+                    np.array(MOBILITY_LINEAR_ACCELERATION_LIMIT, dtype=np.float64),
+                    MOBILITY_ANGULAR_ACCELERATION_LIMIT,
+                )
+            )
+            command = rby.RobotCommandBuilder().set_command(
+                rby.ComponentBasedCommandBuilder()
+                .set_mobility_command(rby.MobilityCommandBuilder().set_command(velocity_command))
+            )
+            self._mobility_stream.send_command(command, config.CONTROL_SEND_TIMEOUT_MS)
+            return True
+        except Exception as e:
+            logger.error(f"이동부 명령 전송 실패, 스트림 닫음: {e!r}")
+            self.stop_mobility_stream()
+            return False
+
+    def stop_mobility_stream(self):
+        """이동부 명령 스트림을 닫는다 (열려 있지 않으면 무시). 반환값 없음."""
+        stream, self._mobility_stream = self._mobility_stream, None
+        if stream is None:
+            return
+
+        # 스트림 취소
+        try:
+            stream.cancel()
+        except Exception as e:
+            logger.warning(f"이동부 스트림 취소 중 예외: {e!r}")
+        logger.info("이동부 스트림 닫힘")
+
     # ── 종료 ────────────────────────────────────────────────────────────────
 
     def disconnect(self):
@@ -401,6 +482,7 @@ class Rby1Robot:
         if self._robot is None:
             return
         self.stop_stream()
+        self.stop_mobility_stream()
 
         # 상태 구독 중지·연결 종료 (예외는 로그만 남긴다)
         try:

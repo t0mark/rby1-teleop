@@ -6,7 +6,7 @@ x-env: &env
   FASTRTPS_DEFAULT_PROFILES_FILE: /workspace/docker/fastdds_lan.xml
 
 services:
-  # 로봇 드라이버: rby1 본체(/robot/hw/*), Inspire 손(/hand/*), D455 머리 카메라(/camera/color/*)
+  # 로봇 드라이버: rby1 본체(/rby1/*), Inspire 손(/rby1/hand/*), D455 머리 카메라(/rby1/camera/color/*)
   robot:
     build:
       context: .

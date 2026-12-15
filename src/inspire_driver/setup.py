@@ -13,7 +13,7 @@ setup(
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='airlab',
-    description='Inspire RH56E2 hand Modbus TCP driver exposing the /hand/* interface',
+    description='Inspire RH56E2 hand Modbus TCP driver exposing the /rby1/hand/* interface',
     license='Apache-2.0',
     entry_points={
         'console_scripts': [

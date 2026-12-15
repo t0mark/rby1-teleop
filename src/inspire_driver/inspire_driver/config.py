@@ -27,6 +27,6 @@ HAND_REJECT_LOG_INTERVAL_S = 5.0
 HAND_FROZEN_S = 3.0
 HAND_FROZEN_MIN_GAP = 50
 
-# 손가락 측정값(/hand/joint_states)·손 상태(/hand/status) 발행 주기(Hz)
+# 손가락 측정값(/rby1/hand/joint_states)·손 상태(/rby1/hand/status) 발행 주기(Hz)
 HAND_STATE_RATE_HZ = 30.0
 HAND_STATUS_RATE_HZ = 10.0

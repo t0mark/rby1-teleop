@@ -4,9 +4,9 @@ RB-Y1 실로봇 하드웨어를 ROS 2 (Jazzy) 토픽·서비스로 감싸는 드
 명령 변환(IK·리타게팅·안전 검사)은 하지 않는다. 명령은 `interface` 브랜치의 control 노드가 보내고, 같은 인터페이스를 `sim` 브랜치(MuJoCo)도 제공한다.
 
 ```
-interface (control) ──/robot/hw/*──▶ rby1_driver ──gRPC──▶ RB-Y1
-                    ──/hand/*──────▶ inspire_driver ──Modbus TCP──▶ Inspire 손 (좌·우)
-interface (vr)     ◀──/camera/color/*── d455_camera ◀──USB── 머리 D455
+interface (control) ──/rby1/*──────▶ rby1_driver ──gRPC──▶ RB-Y1
+                    ──/rby1/hand/*─▶ inspire_driver ──Modbus TCP──▶ Inspire 손 (좌·우)
+interface (vr)     ◀──/rby1/camera/color/*── d455_camera ◀──USB── 머리 D455
 ```
 
 ## 폴더 구조
@@ -14,9 +14,9 @@ interface (vr)     ◀──/camera/color/*── d455_camera ◀──USB──
 ```
 robot/
 ├── src/                          # colcon 워크스페이스 (컨테이너에 마운트)
-│   ├── rby1_driver/              # rby1-sdk gRPC → /robot/hw/*, launch/robot.launch.py (드라이버 일괄 실행)
-│   ├── inspire_driver/           # Inspire RH56E2 Modbus TCP → /hand/*
-│   └── d455_camera/              # D455 컬러 영상 JPEG → /camera/color/*
+│   ├── rby1_driver/              # rby1-sdk gRPC → /rby1/*, launch/robot.launch.py (드라이버 일괄 실행)
+│   ├── inspire_driver/           # Inspire RH56E2 Modbus TCP → /rby1/hand/*
+│   └── d455_camera/              # D455 컬러 영상 JPEG → /rby1/camera/color/*
 ├── docker/                       # compose.yml, robot.Dockerfile, ros_entrypoint.sh, fastdds_lan.xml
 └── reference/inspireHand/        # Inspire 손 매뉴얼
 ```
@@ -56,25 +56,27 @@ docker compose -f docker/compose.yml logs -f robot  # 로그
 - 컨테이너는 시작할 때 마운트된 `src/`를 빌드하고 `ros2 launch rby1_driver robot.launch.py`를 실행한다. 코드를 고친 뒤에는 `docker compose -f docker/compose.yml restart robot`.
 - 손·카메라 없이 실행: `DRIVER_ARGS="hand:=false camera:=false" docker compose -f docker/compose.yml up -d`
 - `restart: unless-stopped`라 재부팅·비정상 종료 뒤 자동으로 다시 뜬다 (`stop`으로 직접 멈춘 경우는 제외).
-- **주의**: rby1 드라이버는 연결하면서 로봇 전원이 꺼져 있으면 켠다. 서보·Control Manager는 `/robot/hw/prepare_control` 호출 때만 켠다.
+- **주의**: rby1 드라이버는 연결하면서 로봇 전원이 꺼져 있으면 켠다. 서보·Control Manager는 `/rby1/prepare_control` 호출 때만 켠다.
 
 ## ROS 인터페이스
 
 | 방향 | 이름 | 타입 | 설명 |
 |---|---|---|---|
-| 구독 | `/robot/hw/joint_command` | `sensor_msgs/JointState` | 몸 관절 22개(torso 6, 양팔 7, head 2) 목표 [rad] (position), 관절 속도 상한 [rad/s] (velocity, 선택). 스트림이 열려 있을 때만 로봇에 보낸다 |
-| 발행 | `/robot/hw/joint_states` | `sensor_msgs/JointState` | 관절 측정 위치·속도·토크 (30 Hz) |
-| 발행 | `/robot/hw/status` | `std_msgs/String` (JSON, 마지막 값 유지) | `{device: rby1, connected, streaming, power, emo_pressed, ready, control_manager, battery}` |
-| 발행 | `/robot/hw/{left,right}/ft_sensor` | `geometry_msgs/WrenchStamped` | 손목 힘·토크 |
-| 서비스 | `/robot/hw/prepare_control` | `std_srvs/Trigger` | 전원 → 서보 → Control Manager 폴트 리셋 → 머리 PID 게인 → Control Manager 활성화 |
-| 서비스 | `/robot/hw/start_stream`, `stop_stream` | `std_srvs/Trigger` | 명령 스트림 열기·닫기 (닫으면 서보가 잡은 채 현재 자세 유지) |
-| 구독 | `/hand/command` | `sensor_msgs/JointState` | `{side}_{little,ring,middle,index,thumb_bend,thumb_rotate}` 굽힘 0(펼침)~1(굽힘) |
-| 발행 | `/hand/joint_states` | `sensor_msgs/JointState` | 측정 굽힘 0~1, effort = 손가락 힘 [g] |
-| 발행 | `/hand/status` | `std_msgs/String` (JSON, 마지막 값 유지) | `{device: inspire, hands: {left, right: {ready, frozen, errors, temperature}}}` |
-| 발행 | `/camera/color/image_raw/compressed` | `sensor_msgs/CompressedImage` | 머리 D455 컬러 영상 JPEG (최대 30 Hz) |
-| 발행 | `/camera/color/camera_info` | `sensor_msgs/CameraInfo` (마지막 값 유지) | 컬러 카메라 내부 파라미터 |
+| 구독 | `/rby1/joint_command` | `sensor_msgs/JointState` | 몸 관절 22개(torso 6, 양팔 7, head 2) 목표 [rad] (position), 관절 속도 상한 [rad/s] (velocity, 선택). 스트림이 열려 있을 때만 로봇에 보낸다 |
+| 구독 | `/rby1/cmd_vel` | `geometry_msgs/Twist` | 이동부 속도 linear.x·y [m/s], angular.z [rad/s]. Control Manager가 활성이면 이동부 스트림을 자동으로 열어 30 Hz로 보낸다 |
+| 발행 | `/rby1/joint_states` | `sensor_msgs/JointState` | 관절 측정 위치·속도·토크 (30 Hz) |
+| 발행 | `/rby1/status` | `std_msgs/String` (JSON, 마지막 값 유지) | `{device: rby1, connected, streaming, mobility_streaming, power, emo_pressed, ready, control_manager, battery}` |
+| 발행 | `/rby1/{left,right}/ft_sensor` | `geometry_msgs/WrenchStamped` | 손목 힘·토크 |
+| 서비스 | `/rby1/prepare_control` | `std_srvs/Trigger` | 전원 → 서보 → Control Manager 폴트 리셋 → 머리 PID 게인 → Control Manager 활성화 |
+| 서비스 | `/rby1/start_stream`, `stop_stream` | `std_srvs/Trigger` | 명령 스트림 열기·닫기 (닫으면 서보가 잡은 채 현재 자세 유지) |
+| 구독 | `/rby1/hand/command` | `sensor_msgs/JointState` | `{side}_{little,ring,middle,index,thumb_bend,thumb_rotate}` 굽힘 0(펼침)~1(굽힘) |
+| 발행 | `/rby1/hand/joint_states` | `sensor_msgs/JointState` | 측정 굽힘 0~1, effort = 손가락 힘 [g] |
+| 발행 | `/rby1/hand/status` | `std_msgs/String` (JSON, 마지막 값 유지) | `{device: inspire, hands: {left, right: {ready, frozen, errors, temperature}}}` |
+| 발행 | `/rby1/camera/color/image_raw/compressed` | `sensor_msgs/CompressedImage` | 머리 D455 컬러 영상 JPEG (최대 30 Hz) |
+| 발행 | `/rby1/camera/color/camera_info` | `sensor_msgs/CameraInfo` (마지막 값 유지) | 컬러 카메라 내부 파라미터 |
 
 명령 감시: 스트림이 열린 채 0.5초 동안 목표가 없으면 드라이버가 스트림을 닫는다. 로봇도 마지막 명령을 0.5초(`CONTROL_HOLD_TIME_S`)만 유지한다.
+cmd_vel이 0.5초 동안 없으면 정지 명령을 3주기 보낸 뒤 이동부 스트림을 닫는다. 몸 스트림(우선순위 3)과 이동부 스트림(우선순위 1)은 따로 열린다.
 
 ## 문제 해결
 

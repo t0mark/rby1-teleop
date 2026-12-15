@@ -3,7 +3,7 @@
 <package format="3">
   <name>inspire_driver</name>
   <version>0.1.0</version>
-  <description>Inspire RH56E2 hand Modbus TCP driver exposing the /hand/* interface</description>
+  <description>Inspire RH56E2 hand Modbus TCP driver exposing the /rby1/hand/* interface</description>
   <maintainer email="user@todo.todo">airlab</maintainer>
   <license>Apache-2.0</license>
 

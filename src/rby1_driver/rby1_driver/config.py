@@ -9,7 +9,7 @@ ROBOT_STATE_STALE_S = 0.5
 # 연결 실패 시 재시도 간격(초)
 ROBOT_RECONNECT_S = 5.0
 
-# 하드웨어 상태(/robot/hw/status) 발행 주기(Hz)
+# 하드웨어 상태(/rby1/status) 발행 주기(Hz)
 STATUS_RATE_HZ = 10.0
 # 상태 로그 주기(초)
 STATS_INTERVAL_S = 5.0
@@ -26,6 +26,11 @@ CONTROL_HOLD_TIME_S = 0.5
 CONTROL_SEND_TIMEOUT_MS = 200
 # 제어 준비(wait_for_control_ready) 대기 상한(ms)
 CONTROL_READY_TIMEOUT_MS = 1000
+
+# 이동부 명령 전송 주기(Hz): 명령 minimum_time 계산 기준
+MOBILITY_RATE_HZ = 30.0
+# 이동부 명령 감시: 이 시간(초) 동안 cmd_vel이 없으면 정지 명령을 보낸 뒤 스트림을 닫는다
+MOBILITY_TIMEOUT_S = 0.5
 
 # Control Manager unlimited 모드 사용 여부 (활성화 시 관절 펌웨어 한계 검사 생략)
 CM_UNLIMITED_MODE = True

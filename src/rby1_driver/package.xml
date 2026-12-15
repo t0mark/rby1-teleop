@@ -3,7 +3,7 @@
 <package format="3">
   <name>rby1_driver</name>
   <version>0.1.0</version>
-  <description>RB-Y1 gRPC driver exposing the /robot/hw/* hardware interface</description>
+  <description>RB-Y1 gRPC driver exposing the /rby1/* hardware interface</description>
   <maintainer email="user@todo.todo">airlab</maintainer>
   <license>Apache-2.0</license>
 

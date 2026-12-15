@@ -13,7 +13,7 @@ setup(
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='airlab',
-    description='RealSense D455 head camera JPEG publisher (/camera/color/*)',
+    description='RealSense D455 head camera JPEG publisher (/rby1/camera/color/*)',
     license='Apache-2.0',
     entry_points={
         'console_scripts': [

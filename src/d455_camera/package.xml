@@ -3,7 +3,7 @@
 <package format="3">
   <name>d455_camera</name>
   <version>0.1.0</version>
-  <description>RealSense D455 head camera JPEG publisher (/camera/color/*)</description>
+  <description>RealSense D455 head camera JPEG publisher (/rby1/camera/color/*)</description>
   <maintainer email="user@todo.todo">airlab</maintainer>
   <license>Apache-2.0</license>
 

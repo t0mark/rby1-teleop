@@ -16,7 +16,7 @@ setup(
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='airlab',
-    description='RB-Y1 gRPC driver exposing the /robot/hw/* hardware interface',
+    description='RB-Y1 gRPC driver exposing the /rby1/* hardware interface',
     license='Apache-2.0',
     entry_points={
         'console_scripts': [

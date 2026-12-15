@@ -1,4 +1,4 @@
-"""로봇 PC 드라이버 일괄 실행: rby1 본체(/robot/hw/*), Inspire 손(/hand/*), D455 카메라(/camera/color/*)."""
+"""로봇 PC 드라이버 일괄 실행: rby1 본체(/rby1/*), Inspire 손(/rby1/hand/*), D455 카메라(/rby1/camera/color/*)."""
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
