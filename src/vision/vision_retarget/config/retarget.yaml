@@ -38,8 +38,12 @@ retarget_node:
     wrist_filter_hold_deg: 2.0
     wrist_filter_release_deg: 4.0
 
-    # 팔 위치 EKF: 가속도 표준편차(m/s²), 관측·팔 길이 표준편차(mm), Student-t 자유도
-    arm_position_filter_accel_std: 5.0
+    # 팔 위치 IMM-EKF: 가속도 표준편차(m/s²), 관측·팔 길이 표준편차(mm), Student-t 자유도
+    arm_position_filter_static_accel_std: 0.3
+    arm_position_filter_motion_accel_std: 5.0
+    arm_position_filter_static_velocity_tau: 0.05  # s
+    arm_position_filter_static_to_motion: 1.0     # 1/s
+    arm_position_filter_motion_to_static: 2.0     # 1/s
     arm_position_filter_elbow_std_mm: 8.0
     arm_position_filter_wrist_std_mm: 12.0
     arm_position_filter_length_std_mm: 6.0

@@ -106,14 +106,16 @@ class RetargetNode(Node):
             straight_elbow_bend_range=tuple(self.get_parameter('arm_straight_elbow_bend_range').value),
             logger=self.get_logger())
         wrist_options = {name: self.get_parameter(f'wrist_filter_{name}').value for name in wrist_defaults}
-        position_defaults = dict(accel_std=5.0, elbow_std_mm=8.0, wrist_std_mm=12.0,
+        position_defaults = dict(static_accel_std=0.3, motion_accel_std=5.0, static_velocity_tau=0.05,
+                                 static_to_motion=1.0, motion_to_static=2.0,
+                                 elbow_std_mm=8.0, wrist_std_mm=12.0,
                                  length_std_mm=6.0, dof=12.0)
         position_options = {
             name: self.declare_parameter(f'arm_position_filter_{name}', value).value
             for name, value in position_defaults.items()}
         self._arm_retargeters = {
             side: ArmRetargeter(side, self._arm_ik, wrist_options, position_options) for side in ARM_SIDES}
-        self.get_logger().info(f'팔 위치 EKF: {position_options}')
+        self.get_logger().info(f'팔 위치 IMM-EKF: {position_options}')
         self.get_logger().info(f'손목 회전 필터: {wrist_options}')
 
         # 머리 리타게터
