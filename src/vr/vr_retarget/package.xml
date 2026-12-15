@@ -16,6 +16,7 @@
   <exec_depend>rby1_control</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
 
+  <exec_depend>arm_retarget</exec_depend>
   <export>
     <build_type>ament_python</build_type>
   </export>

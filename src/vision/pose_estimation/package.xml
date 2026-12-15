@@ -16,7 +16,7 @@
   <exec_depend>vision_msgs</exec_depend>
   <exec_depend>cv_bridge</exec_depend>
   <exec_depend>rby1_teleop_msgs</exec_depend>
-  <exec_depend>vision_retarget</exec_depend>
+  <exec_depend>arm_retarget</exec_depend>
   <exec_depend>rviz2</exec_depend>
   <exec_depend>rby1_description</exec_depend>
 

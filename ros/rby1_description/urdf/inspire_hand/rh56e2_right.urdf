@@ -1,0 +1,141 @@
+<robot name="rh56e2_right">
+  <link name="base" />
+  <joint name="base_joint" type="fixed">
+    <parent link="base" />
+    <child link="hand_base_link" />
+    <origin xyz="0 0 0" rpy="0 0 -1.5707963267948966" />
+  </joint>
+  <link name="hand_base_link" />
+  <link name="thumb_proximal_base" />
+  <joint name="thumb_proximal_yaw_joint" type="revolute">
+    <parent link="hand_base_link" />
+    <child link="thumb_proximal_base" />
+    <origin xyz="-0.0269 0.02101 0.0689" rpy="0.0 -0.0 -0.0" />
+    <axis xyz="0.0 -0.0 -1.0" />
+    <limit lower="-0.0724" upper="1.5857" effort="10" velocity="1" />
+  </joint>
+  <link name="thumb_proximal" />
+  <joint name="thumb_proximal_pitch_joint" type="revolute">
+    <parent link="thumb_proximal_base" />
+    <child link="thumb_proximal" />
+    <origin xyz="-0.0073431 0.011232 0.0052" rpy="1.5708 -0.0 2.8798" />
+    <axis xyz="0.0 -0.0 1.0" />
+    <limit lower="-0.0801" upper="0.7379" effort="10" velocity="1" />
+  </joint>
+  <link name="thumb_intermediate" />
+  <joint name="thumb_intermediate_joint" type="revolute">
+    <parent link="thumb_proximal" />
+    <child link="thumb_intermediate" />
+    <origin xyz="0.031403 0.021069 -0.001299" rpy="0.0 -0.0 -0.0" />
+    <axis xyz="0.0 -0.0 1.0" />
+    <limit lower="-0.0643" upper="0.5921" effort="10" velocity="1" />
+    <mimic joint="thumb_proximal_pitch_joint" multiplier="0.8024" offset="0" />
+  </joint>
+  <link name="thumb_distal" />
+  <joint name="thumb_distal_joint" type="revolute">
+    <parent link="thumb_intermediate" />
+    <child link="thumb_distal" />
+    <origin xyz="0.021903 0.012816 -0.0003" rpy="0.0 -0.0 -0.0" />
+    <axis xyz="0.0 -0.0 1.0" />
+    <limit lower="-0.0610" upper="3.1400" effort="10" velocity="1" />
+    <mimic joint="thumb_proximal_pitch_joint" multiplier="0.76123688" offset="0" />
+  </joint>
+  <link name="thumb_tip" />
+  <joint name="thumb_tip_joint" type="fixed">
+    <parent link="thumb_distal" />
+    <child link="thumb_tip" />
+    <origin xyz="0.028987 0.017301 -0.0073513" rpy="0 0 0" />
+  </joint>
+  <link name="index_proximal" />
+  <joint name="index_proximal_joint" type="revolute">
+    <parent link="hand_base_link" />
+    <child link="index_proximal" />
+    <origin xyz="-0.038679 0.00056467 0.1564" rpy="1.5359 -0.0 1.5708" />
+    <axis xyz="0.0 -0.0 -1.0" />
+    <limit lower="-0.0183" upper="1.5711" effort="10" velocity="1" />
+  </joint>
+  <link name="index_intermediate" />
+  <joint name="index_intermediate_joint" type="revolute">
+    <parent link="index_proximal" />
+    <child link="index_intermediate" />
+    <origin xyz="0.0034259 0.032596 0.00055" rpy="0.0 -0.0 -0.0" />
+    <axis xyz="0.0 -0.0 -1.0" />
+    <limit lower="-0.0199" upper="3.1400" effort="10" velocity="1" />
+    <mimic joint="index_proximal_joint" multiplier="1.0843" offset="0" />
+  </joint>
+  <link name="index_tip" />
+  <joint name="index_tip_joint" type="fixed">
+    <parent link="index_intermediate" />
+    <child link="index_tip" />
+    <origin xyz="0.0086237 0.052572 0.0060954" rpy="0 0 0" />
+  </joint>
+  <link name="middle_proximal" />
+  <joint name="middle_proximal_joint" type="revolute">
+    <parent link="hand_base_link" />
+    <child link="middle_proximal" />
+    <origin xyz="-0.0171 0.00056467 0.157" rpy="1.5708 -0.0 1.5708" />
+    <axis xyz="0.0 -0.0 -1.0" />
+    <limit lower="-0.0290" upper="1.5408" effort="10" velocity="1" />
+  </joint>
+  <link name="middle_intermediate" />
+  <joint name="middle_intermediate_joint" type="revolute">
+    <parent link="middle_proximal" />
+    <child link="middle_intermediate" />
+    <origin xyz="0.0034259 0.032596 0.00055" rpy="0.0 -0.0 -0.0" />
+    <axis xyz="0.0 -0.0 -1.0" />
+    <limit lower="-0.0315" upper="3.1400" effort="10" velocity="1" />
+    <mimic joint="middle_proximal_joint" multiplier="1.0843" offset="0" />
+  </joint>
+  <link name="middle_tip" />
+  <joint name="middle_tip_joint" type="fixed">
+    <parent link="middle_intermediate" />
+    <child link="middle_tip" />
+    <origin xyz="0.0098294 0.056051 0.0061006" rpy="0 0 0" />
+  </joint>
+  <link name="ring_proximal" />
+  <joint name="ring_proximal_joint" type="revolute">
+    <parent link="hand_base_link" />
+    <child link="ring_proximal" />
+    <origin xyz="0.0045302 0.00056467 0.15683" rpy="1.6232 -0.0 1.5708" />
+    <axis xyz="0.0 -0.0 -1.0" />
+    <limit lower="-0.0183" upper="1.5711" effort="10" velocity="1" />
+  </joint>
+  <link name="ring_intermediate" />
+  <joint name="ring_intermediate_joint" type="revolute">
+    <parent link="ring_proximal" />
+    <child link="ring_intermediate" />
+    <origin xyz="0.0034259 0.032596 0.00055" rpy="0.0 -0.0 -0.0" />
+    <axis xyz="0.0 -0.0 -1.0" />
+    <limit lower="-0.0199" upper="3.1400" effort="10" velocity="1" />
+    <mimic joint="ring_proximal_joint" multiplier="1.0843" offset="0" />
+  </joint>
+  <link name="ring_tip" />
+  <joint name="ring_tip_joint" type="fixed">
+    <parent link="ring_intermediate" />
+    <child link="ring_tip" />
+    <origin xyz="0.0086237 0.052572 0.0060954" rpy="0 0 0" />
+  </joint>
+  <link name="pinky_proximal" />
+  <joint name="pinky_proximal_joint" type="revolute">
+    <parent link="hand_base_link" />
+    <child link="pinky_proximal" />
+    <origin xyz="0.025916 0.00056467 0.15365" rpy="1.6755 -0.0 1.5708" />
+    <axis xyz="0.0 -0.0 -1.0" />
+    <limit lower="-0.0163" upper="1.6366" effort="10" velocity="1" />
+  </joint>
+  <link name="pinky_intermediate" />
+  <joint name="pinky_intermediate_joint" type="revolute">
+    <parent link="pinky_proximal" />
+    <child link="pinky_intermediate" />
+    <origin xyz="0.0034259 0.032596 0.00055" rpy="0.0 -0.0 -0.0" />
+    <axis xyz="0.0 -0.0 -1.0" />
+    <limit lower="-0.0176" upper="3.1400" effort="10" velocity="1" />
+    <mimic joint="pinky_proximal_joint" multiplier="1.0843" offset="0" />
+  </joint>
+  <link name="pinky_tip" />
+  <joint name="pinky_tip_joint" type="fixed">
+    <parent link="pinky_intermediate" />
+    <child link="pinky_tip" />
+    <origin xyz="0.0063973 0.042707 0.0061154" rpy="0 0 0" />
+  </joint>
+</robot>

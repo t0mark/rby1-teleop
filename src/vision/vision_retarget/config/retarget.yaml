@@ -9,9 +9,6 @@ retarget_node:
     enable_head: true
     enable_hand: true
 
-    # 손: 왼손 엄지 회전 반전
-    flip_left_thumb_rotate: false
-
     # 팔: 팔꿈치 축 기준 전환 굽힘 범위 [deg] (하한 이하 = 곧은 팔, 손바닥 폭 기준 / 상한 이상 = 실제 굽힘 면)
     arm_straight_elbow_bend_range: [5.0, 30.0]
 
@@ -32,3 +29,18 @@ retarget_node:
     home_pause_duration: 10.0
 
     log_interval: 5.0
+
+    # 손목 회전 평활화·큰 변화 확인·정지 유지 설정
+    wrist_filter_tau: 0.12
+    wrist_filter_jump_deg: 25.0
+    wrist_filter_confirm_s: 0.12
+    wrist_filter_consistency_deg: 10.0
+    wrist_filter_hold_deg: 2.0
+    wrist_filter_release_deg: 4.0
+
+    # 팔 위치 EKF: 가속도 표준편차(m/s²), 관측·팔 길이 표준편차(mm), Student-t 자유도
+    arm_position_filter_accel_std: 5.0
+    arm_position_filter_elbow_std_mm: 8.0
+    arm_position_filter_wrist_std_mm: 12.0
+    arm_position_filter_length_std_mm: 6.0
+    arm_position_filter_dof: 12.0

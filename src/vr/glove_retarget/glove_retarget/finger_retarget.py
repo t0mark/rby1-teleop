@@ -1,4 +1,4 @@
-"""손가락 리타게팅 워커: 손별 최신 키포인트를 워커 스레드에서 DexPilot 리타게팅해 굽힘 6값(0-1)으로 넘긴다.
+"""손가락 리타게팅 워커: 손별 최신 키포인트를 워커 스레드에서 핀치 거리 리타게팅해 굽힘 6값(0-1)으로 넘긴다.
 
 손별 주기 상한은 HAND_RETARGET_RATE_HZ이고, 결과는 on_fingers(side, 굽힘 [6]) 콜백으로 워커 스레드에서 전달한다.
 """
@@ -9,7 +9,7 @@ import time
 
 import numpy as np
 
-from glove_retarget.hand_retargeter import KEYPOINT_COUNT, HandRetargeter
+from hand_retarget.hand_retargeter import InspireHandRetargeter, hand_parameters
 from rby1_control.utils import config
 
 logger = logging.getLogger("finger_retarget")
@@ -29,7 +29,7 @@ class FingerRetarget:
         self._period = 1.0 / config.HAND_RETARGET_RATE_HZ
 
         # 손별 리타게터와 다음 리타게팅 마감 시각 (워커 스레드 전용)
-        self._retargeters = {side: HandRetargeter(side) for side in SIDES}
+        self._retargeter = InspireHandRetargeter.from_parameters(hand_parameters(), logger)
         self._next_due_mono = {side: 0.0 for side in SIDES}
 
         # 워커 스레드, 새 키포인트 알림, 정지 요청
@@ -70,7 +70,7 @@ class FingerRetarget:
     def submit(self, side: str, keypoints: np.ndarray):
         """손 키포인트(21,3)를 손별 최신 값으로 보관하고 워커를 깨운다 (형식이 틀리면 무시). 반환값 없음."""
         now = time.monotonic()
-        if side not in SIDES or keypoints.shape != (KEYPOINT_COUNT, 3) or not np.all(np.isfinite(keypoints)):
+        if side not in SIDES or keypoints.shape != (21, 3) or not np.all(np.isfinite(keypoints)):
             return
 
         # 최신 키포인트·수신 시각 보관 (미수신 뒤 재개면 리타게팅 상태 초기화 요청)
@@ -122,10 +122,15 @@ class FingerRetarget:
 
             # 미수신 뒤 재개면 리타게팅 상태 초기화 후 리타게팅
             if reset_requested:
-                self._retargeters[side].reset()
+                self._retargeter.reset(side)
                 logger.info(f"손 {side} 키포인트 수신 시작 — 리타게팅 상태 초기화")
             retarget_start = time.monotonic()
-            fingers = self._retargeters[side].retarget(keypoints)
+            try:
+                commands = self._retargeter.retarget(side, keypoints)
+            except (ValueError, RuntimeError) as error:
+                logger.warning(f"손 {side} 목표 거부: {error}")
+                continue
+            fingers = (1.0 - commands / 1000.0).tolist()
             retarget_end = time.monotonic()
 
             # 다음 마감 시각 누적 (밀렸으면 지금 기준으로 재설정)

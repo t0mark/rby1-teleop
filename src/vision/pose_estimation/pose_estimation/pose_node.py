@@ -18,7 +18,7 @@ from pose_estimation.body_estimator import FabBodyEstimator
 from pose_estimation.hand_estimator import FahHandEstimator
 from pose_estimation.person_tracker import PersonTracker
 from rby1_teleop_msgs.msg import BodyPoseArray, HandPoseArray
-from vision_retarget.mhr70 import MHR70_WRIST
+from arm_retarget.mhr70 import MHR70_WRIST
 
 
 class PoseNode(Node):

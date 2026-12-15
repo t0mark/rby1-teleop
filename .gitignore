@@ -3,6 +3,7 @@ checkpoints/
 # 외부 저장소 (README 의 코드 받기 참고)
 third_party/FAB/
 third_party/FAH/
+third_party/manus_sdk/
 
 _tmp/
 

@@ -20,8 +20,8 @@ from std_msgs.msg import ColorRGBA, Header
 from visualization_msgs.msg import Marker, MarkerArray
 
 from rby1_teleop_msgs.msg import BodyPoseArray, HandPoseArray
-from vision_retarget.body_frame import compute_torso_frame
-from vision_retarget.mhr70 import MHR70_NECK, MHR70_WRIST
+from arm_retarget.body_frame import compute_torso_frame
+from arm_retarget.mhr70 import MHR70_NECK, MHR70_WRIST
 
 # MHR70 몸 골격 연결 (다리, 몸통, 팔, 얼굴, 발, 목: fab.metadata.mhr70 skeleton_info 기준 + 목)
 BODY_LINKS = [

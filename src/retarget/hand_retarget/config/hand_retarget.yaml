@@ -1,0 +1,5 @@
+flip_left_thumb_rotate: false
+hand_distance_weight: 100.0
+hand_shape_weight: 1.0
+# 접촉 목표, 접촉 판정, 원본 복귀 거리 (mm)
+hand_contact_mm: [11.0, 26.0, 40.0]

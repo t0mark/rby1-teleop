@@ -1,0 +1,16 @@
+retargeting:
+  type: DexPilot
+  urdf_path: inspire_hand/rh56e2_right.urdf
+
+  target_joint_names: [ 'pinky_proximal_joint', 'ring_proximal_joint', 'middle_proximal_joint', 'index_proximal_joint',
+                        'thumb_proximal_pitch_joint', 'thumb_proximal_yaw_joint' ]
+
+  # 기존 모델·mimic·출력 필터 구성용이며 DexPilot 최적화는 호출하지 않는다
+  # PinchOptimizer가 원본 엄지–네 손끝 절대 거리와 보조 형태를 최적화한다
+  wrist_link_name: "base"
+  finger_tip_link_names: [ "thumb_tip", "index_tip", "middle_tip", "ring_tip", "pinky_tip" ]
+  # 사람 손은 retarget 코드에서 손가락별로 로봇 손 비율(손목 → MCP, MCP → 손끝 길이)로 바꿔 넣으므로 배율 1
+  scaling_factor: 1.0
+
+  # 저역통과 필터 (작을수록 부드럽지만 지연 증가)
+  low_pass_alpha: 0.2

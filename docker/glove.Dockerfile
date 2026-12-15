@@ -16,7 +16,7 @@ COPY --from=manus_sdk manus_sdk /opt/manus_sdk/manus_sdk
 RUN cp -r /opt/manus_sdk/manus_sdk "$(python -c 'import site; print(site.getsitepackages()[0])')/" \
     && rm -rf /opt/manus_sdk
 
-# 손 리타게팅 (glove_retarget/hand_retargeter.py)
+# 손 리타게팅 (hand_retarget)
 # - torch(CPU): dex-retargeting 최적화 의존성 / six: dex-retargeting 내장 URDF 파서 의존성
 RUN pip install --no-cache-dir "torch==2.15.0" --index-url https://download.pytorch.org/whl/cpu \
     && pip install --no-cache-dir \

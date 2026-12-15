@@ -1,6 +1,6 @@
 """로봇 시각화: control 노드의 상태 토픽으로 웹 표시 메시지(robot_config·robot_state)를 만들어 허브로 방송한다.
 
-데이터 흐름: /robot/joint_states·/hand/joint_states·/robot/armed·/robot/status(하드웨어 종류)
+데이터 흐름: /robot/joint_states·/rby1/hand/joint_states·/robot/armed·/robot/status(하드웨어 종류)
              → 전체 모델 FK(손가락 굽힘 → 손 모델 관절각 포함) → WebXR 좌표 변환 → RtcHub robot_state (ROBOT_STATE_RATE_HZ)
 접속 시 1회 보내는 robot_config(링크별 메시·origin, 카메라 메시)는 기동 시 URDF에서 한 번 만든다.
 관절 측정값이 ROBOT_STATE_STALE_S 넘게 끊기면 ready pose로 그리고, 손가락 측정값이 끊기면 펼친 손으로 그린다.

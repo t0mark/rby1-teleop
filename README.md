@@ -1,11 +1,11 @@
 # interface
 
 조작자 입력(카메라 포즈 추정 또는 VR 헤드셋·글러브)을 RB-Y1 로봇(팔·머리·Inspire 손) 명령으로 바꾸는 ROS 2 (Jazzy) 워크스페이스.
-하드웨어 구동은 하지 않고 `/robot/hw/*`, `/hand/*` 인터페이스로 명령만 보냅니다. 같은 인터페이스를 `robot` 브랜치(실로봇 드라이버)와 `sim` 브랜치(MuJoCo)가 제공합니다.
+하드웨어 구동은 하지 않고 `/rby1/*`, `/rby1/hand/*` 인터페이스로 명령만 보냅니다. 같은 인터페이스를 `robot` 브랜치(실로봇 드라이버)와 `sim` 브랜치(MuJoCo)가 제공합니다.
 
 ```
 vision: RealSense ─▶ pose (FAB 전신 + FAH 손) ─▶ vision_retarget ─┐
-vr:     Quest(WebXR) ─▶ vr_retarget ─────────────────────────────┼─▶ control (IK·안전) ─▶ /robot/hw/*, /hand/* ─▶ robot | sim
+vr:     Quest(WebXR) ─▶ vr_retarget ─────────────────────────────┼─▶ control (IK·안전) ─▶ /rby1/*, /rby1/hand/* ─▶ robot | sim
         Manus 글러브 ─▶ glove_retarget ──────────────────────────┘
 ```
 
@@ -19,16 +19,20 @@ vr:     Quest(WebXR) ─▶ vr_retarget ─────────────�
 
 ```
 interface/
-├── src/                          # colcon 워크스페이스 (ROS 패키지만, 컨테이너에 마운트)
+├── ros/                          # 공통 ROS 패키지
+│   ├── rby1_control/             # 제어기와 하드웨어 인터페이스
+│   ├── rby1_teleop_msgs/         # 메시지·서비스
+│   └── rby1_description/         # 로봇 모델·RH56E2 URDF·시각화
+├── src/
+│   ├── retarget/
+│   │   ├── arm_retarget/         # Vision 절대 자세 IK, VR 클러치 상대 이동
+│   │   └── hand_retarget/        # 공통 손끝 거리 최적화와 접촉 보정
 │   ├── vision/
-│   │   ├── pose_estimation/      # 카메라·포즈 추정·시각화 노드
-│   │   └── vision_retarget/      # 사람 포즈 → 팔(해석적 IK)·머리·Inspire 손 관절 리타게팅
-│   ├── vr/
-│   │   ├── vr_retarget/          # WebXR 서버(web/)·WebRTC 허브·로봇 상태 방송
-│   │   └── glove_retarget/       # Manus 글러브 → Inspire 손 리타게팅
-│   ├── rby1_control/             # control 노드 (IK·필터·안전 검사·하드웨어 인터페이스), 공용 utils·robot_model
-│   ├── rby1_teleop_msgs/         # BodyPose, HandPose, OperatorPose, HandKeypoints 메시지, SetMode 서비스
-│   └── rby1_description/         # RB-Y1·Inspire 손 URDF·메시, 로봇 관절 상태 중계
+│   │   ├── pose_estimation/      # 영상 추론과 시각화
+│   │   └── vision_retarget/      # 포즈 수신, 머리 계산, 목표 발행
+│   └── vr/
+│       ├── vr_retarget/          # WebXR·WebRTC, 팔·머리 목표 발행
+│       └── glove_retarget/       # Manus 수신, 워커, 손 목표 발행
 ├── third_party/
 │   ├── FAB/, FAH/                # 포즈 추정 외부 저장소 (git 제외)
 │   └── patches/                  # 외부 저장소(FAH) 패치
@@ -38,6 +42,10 @@ interface/
 ├── certs/                        # VR HTTPS 인증서 (자동 생성, git 제외)
 └── logs/                         # 실행 로그 (git 제외)
 ```
+
+Vision과 Manus는 각 프로세스에서 같은 손 리타게터를 호출합니다. 공통 가중치·접촉 거리는
+`src/retarget/hand_retarget/config/hand_retarget.yaml`, 모델·출력 필터는 같은 폴더의
+`rh56e2.yml`에 있습니다. VR 수동 패널은 직접 명령을 보냅니다.
 
 ## 설치 (새 PC)
 
@@ -180,7 +188,7 @@ docker compose -f docker/compose.yml down
 | glove | `airlab_hw_glove` | `t0mark251/glove` | Manus 글러브 손 리타게팅 (Manus SDK 필요) |
 
 - 모든 컨테이너가 `network_mode: host`, `ROS_DOMAIN_ID=0`, Fast DDS(`docker/fastdds_lan.xml`)를 씁니다. `--dev` 실행 노드만 `ROS_DOMAIN_ID=1`을 씁니다.
-- 컨테이너는 시작할 때 마운트된 `src/`에서 필요한 패키지만 `/root/ros_ws`에 빌드합니다. 코드를 고친 뒤에는 컨테이너를 재시작(`docker compose ... restart <서비스>`)해야 반영됩니다.
+- 컨테이너는 시작할 때 마운트된 `src/`와 `ros/`에서 필요한 패키지만 `/root/ros_ws`에 빌드합니다. Compose 설정 변경 후에는 `docker compose -f docker/compose.yml up -d <서비스>`로 갱신합니다. 소스만 고친 뒤에는 컨테이너를 재시작(`docker compose ... restart <서비스>`)해야 반영됩니다.
 - control·vr·glove 이미지는 RoboStack(micromamba) ROS 환경이고, `/ros_entrypoint.sh`가 환경과 워크스페이스를 활성화합니다.
 - pose는 `third_party/`를 마운트하고 컨테이너 시작 시 FAB·FAH를 편집 모드(pip -e)로 설치합니다. FAB·FAH가 같은 최상위 패키지 `bench`를 갖고 있어 `PYTHONPATH`로는 함께 import할 수 없습니다.
 - `torch.compile` 캐시는 `checkpoints/torch_compile_cache/`에 저장됩니다. 처음 실행하면 FAB 컴파일에 2분가량 걸리고, 이후에는 약 40초면 준비됩니다.
@@ -212,20 +220,22 @@ docker compose -f docker/compose.yml down
 
 | 방향 | 이름 | 타입 | 설명 |
 |---|---|---|---|
-| control → hw | `/robot/hw/joint_command` | `sensor_msgs/JointState` | 몸 관절 목표 (position = 목표 [rad], velocity = 속도 상한) |
-| hw → control | `/robot/hw/joint_states` | `sensor_msgs/JointState` | 몸 관절 측정값 |
-| hw → control | `/robot/hw/status` | `std_msgs/String` (JSON) | 연결·스트림 상태, `device` |
-| hw → control | `/robot/hw/{left,right}/ft_sensor` | `geometry_msgs/WrenchStamped` | 손목 힘·토크 센서 |
-| control → hw | `/robot/hw/prepare_control`, `start_stream`, `stop_stream` | `std_srvs/Trigger` | 전원·서보 준비, 명령 스트림 열기·닫기 |
-| control ↔ hw | `/hand/command`, `/hand/joint_states`, `/hand/status` | `sensor_msgs/JointState`, `std_msgs/String` | Inspire 손 굽힘 0(펼침)~1(굽힘) |
+| 입력 → control | `/robot/base_follow` | `std_msgs/Header` | 비전 팔 추종 또는 VR following 샘플의 시각. 0.5초 이내일 때 전진 허용 |
+| control → hw | `/rby1/cmd_vel` | `geometry_msgs/Twist` | 전후진 속도 linear.x [m/s] |
+| control → hw | `/rby1/joint_command` | `sensor_msgs/JointState` | 몸 관절 목표 (position = 목표 [rad], velocity = 속도 상한) |
+| hw → control | `/rby1/joint_states` | `sensor_msgs/JointState` | 몸 관절 측정값 |
+| hw → control | `/rby1/status` | `std_msgs/String` (JSON) | 연결·스트림 상태, `device` |
+| hw → control | `/rby1/{left,right}/ft_sensor` | `geometry_msgs/WrenchStamped` | 손목 힘·토크 센서 |
+| control → hw | `/rby1/prepare_control`, `start_stream`, `stop_stream` | `std_srvs/Trigger` | 전원·서보 준비, 명령 스트림 열기·닫기 |
+| control ↔ hw | `/rby1/hand/command`, `/rby1/hand/joint_states`, `/rby1/hand/status` | `sensor_msgs/JointState`, `std_msgs/String` | Inspire 손 굽힘 0(펼침)~1(굽힘) |
 
-손가락 값 단위: `/robot/hand_target`은 Inspire 각도 0~1000(1000 = 펼침)이고, control이 `굽힘 = 1 − 값/1000`으로 바꿔 `/hand/*` 토픽에서는 굽힘 0~1로 씁니다.
+손가락 값 단위: `/robot/hand_target`은 Inspire 각도 0~1000(1000 = 펼침)이고, control이 `굽힘 = 1 − 값/1000`으로 바꿔 `/rby1/hand/*` 토픽에서는 굽힘 0~1로 씁니다.
 
 ### 시각화 (camera)
 
 | 이름 | 타입 | 설명 |
 |---|---|---|
-| `/rby1/joint_states` | `sensor_msgs/JointState` | `/robot/joint_states` + `/hand/joint_states` → URDF 관절각 (robot_state_publisher 입력) |
+| `/rby1/viz/joint_states` | `sensor_msgs/JointState` | `/robot/joint_states` + `/rby1/hand/joint_states` → URDF 관절각 (robot_state_publisher 입력) |
 | `/pose/overlay` | `sensor_msgs/Image` | 2D 키포인트 오버레이 영상 |
 | `/pose/markers` | `visualization_msgs/MarkerArray` | 3D 키포인트 마커 (`human` 프레임 = 사람 몸통 좌표계, 로봇 옆 배치) |
 
@@ -233,5 +243,11 @@ docker compose -f docker/compose.yml down
 
 - **pose 노드 준비 실패**: `logs/<최신>/pose.log`를 확인합니다. `checkpoints/fab`, `checkpoints/fah` 구조가 위와 같은지 먼저 봅니다.
 - **`MANO_RIGHT.pkl` 없음 경고**: 손 추론을 빼고 전신만 실행됩니다. `checkpoints/fah/mano/`를 확인합니다.
-- **`/robot/start` 호출 실패**: 로봇 PC 드라이버(`/robot/hw/*`)가 떠 있는지, `ping rby1.local`이 되는지, `docker/fastdds_lan.xml`의 포트 이름이 `ip -br link`의 랜 포트와 같은지 확인합니다. `logs/<최신>/control.log`의 하드웨어 연결 로그를 보고, `--dev`라면 `sim.log`도 봅니다.
+- **`/robot/start` 호출 실패**: 로봇 PC 드라이버(`/rby1/*`)가 떠 있는지, `ping rby1.local`이 되는지, `docker/fastdds_lan.xml`의 포트 이름이 `ip -br link`의 랜 포트와 같은지 확인합니다. `logs/<최신>/control.log`의 하드웨어 연결 로그를 보고, `--dev`라면 `sim.log`도 봅니다.
 - **RViz 창이 안 뜸**: 호스트에서 `xhost +local:docker`를 실행합니다(`run_*.sh`가 자동으로 실행함).
+
+### 베이스 자동 이동
+
+제어 프로세스 최초 시작 전 앞바퀴 전단과 상판 가까운 끝의 수평 간격을 55 cm로 맞춘다. 최초 제어 준비 시 바퀴 각도를 원점으로 저장한다. 추종 시 25 cm 전진하고 ready·home 복귀 중에는 원점으로 후진한다. stop은 현재 위치에서 정지하고 같은 프로세스 안에서 원점을 보존한다. 제어 프로세스를 재시작하면 원점이 초기화된다. 테이블 직접 측정이나 미끄럼 보정은 없다.
+
+`robot/base_motion.py`에서 최대 속도 0.08 m/s, 거리 허용 오차 1 mm를 설정한다. 토르소는 ready로 보간한 뒤 고정한다.

@@ -13,14 +13,14 @@ import numpy as np
 from geometry_msgs.msg import PoseStamped
 from scipy.spatial.transform import Rotation as R
 from sensor_msgs.msg import CameraInfo, CompressedImage, JointState
-from std_msgs.msg import Bool, String
+from std_msgs.msg import Bool, Header, String
 from std_srvs.srv import Trigger
 from rby1_teleop_msgs.msg import OperatorPose
 
-from vr_retarget.arm_retargeter import ArmRetargeter
+from arm_retarget.vr_arm_retargeter import ArmRetargeter
 from rby1_control.ros import interfaces
 from rby1_control.utils import config
-from rby1_control.utils.inputs import hand_fingers, head_pose
+from rby1_control.utils.inputs import hand_fingers, hand_follow, hand_pose, head_pose
 from rby1_control.utils.transforms import robot_points_to_webxr_matrix
 
 logger = logging.getLogger("robot_link")
@@ -68,7 +68,7 @@ class RobotLink:
         self._armed = False
 
         # 팔 리타게팅: 리타게터, 손별 현재 link_arm_6 포즈, 제어 상태, 마지막으로 본 sync_epoch
-        self._arm_retargeter = ArmRetargeter()
+        self._arm_retargeter = ArmRetargeter(config.ARM_SCALE, config.IK_WARN_INTERVAL_S)
         self._arm_states: dict[str, tuple | None] = {side: None for side in interfaces.SIDES}
         self._control_state = {"mode": "idle", "sync_epoch": -1}
         self._anchor_epoch = -1
@@ -104,6 +104,7 @@ class RobotLink:
             side: node.create_publisher(PoseStamped, interfaces.TOPIC_ARM_TARGET[side], interfaces.STREAM_QOS)
             for side in interfaces.SIDES
         }
+        self._base_follow = node.create_publisher(Header, interfaces.TOPIC_BASE_FOLLOW, interfaces.STREAM_QOS)
         self._head_target_publisher = node.create_publisher(JointState, interfaces.TOPIC_JOINT_TARGET, interfaces.STREAM_QOS)
         self._hand_target_publisher = node.create_publisher(JointState, interfaces.TOPIC_HAND_TARGET, interfaces.QUEUED_QOS)
 
@@ -158,7 +159,9 @@ class RobotLink:
         wrist_targets = {}
         if mode == "following":
             current_wrist = {side: {"wrist": self._arm_states[side]} for side in interfaces.SIDES}
-            wrist_targets = self._arm_retargeter.map(sample, current_wrist)
+            hands = {side: hand_pose(sample, side) for side in interfaces.SIDES if hand_follow(sample, side)}
+            joints = (sample.get("body") or {}).get("joints", {})
+            wrist_targets = self._arm_retargeter.map(hands, joints, current_wrist)
 
         # 손별 목표: 리타게팅 목표 또는 현재 포즈 유지
         for side in interfaces.SIDES:
@@ -168,6 +171,8 @@ class RobotLink:
             else:
                 flange_pos, flange_quat = target["wrist_pos"], target["wrist_quat"]
             self._arm_target_publishers[side].publish(interfaces.pose_stamped(flange_pos, flange_quat, stamp))
+        if mode == "following":
+            self._base_follow.publish(Header(stamp=stamp))
         self._arm_target_count += 1
 
     def _publish_head_target(self, sample: dict, stamp):

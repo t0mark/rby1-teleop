@@ -3,7 +3,7 @@
   팔:  FAB 어깨 기준 손목 위치(팔 길이 비율) + FAH 손목 회전(손이 안 잡히면 FAB 손가락 뿌리로 계산) → 해석적 IK
        → /robot/joint_target (팔 14관절, 팔 제어 모드 joint)
   머리: FAB 얼굴 관절(코·귀) 방향 변화량 → /robot/joint_target (head_0, head_1, 팔과 같은 메시지)
-  손:  FAH 21점 → dex-retargeting DexPilot → /robot/hand_target (JointState, Inspire 0~1000)
+  손:  FAH 21점 → 절대 핀치 거리 최적화 → /robot/hand_target (JointState, Inspire 0~1000)
 팔은 매 프레임 사람 자세만으로 관절각을 정한다 (동기화 기준·변화량 누적 없음). 팔·머리 모두 필터 없이 매 프레임 값을 그대로 쓴다.
 로봇 팔 제어 모드가 joint 가 아니면 /robot/{side}/set_control_mode 로 joint 를 요청한다.
 팔/머리는 로봇이 following 상태일 때만 사람 포즈로 보내고, sync_epoch 가 바뀌거나 사람을 놓쳤다 다시 찾으면 머리 기준을 다시 잡는다.
@@ -28,15 +28,15 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
-from std_msgs.msg import String
+from std_msgs.msg import Header, String
 from std_srvs.srv import Trigger
 
 from rby1_teleop_msgs.msg import BodyPoseArray, HandPoseArray
 from rby1_teleop_msgs.srv import SetMode
-from vision_retarget.arm_ik import RobotArmIk
-from vision_retarget.arm_retargeter import ArmRetargeter
-from vision_retarget.body_frame import compute_torso_frame
-from vision_retarget.hand_retargeter import InspireHandRetargeter
+from arm_retarget.arm_ik import RobotArmIk
+from arm_retarget.vision_arm_retargeter import ArmRetargeter
+from arm_retarget.body_frame import compute_torso_frame
+from hand_retarget.hand_retargeter import InspireHandRetargeter, hand_parameters
 from vision_retarget.head_retargeter import HeadRetargeter, compute_head_angles
 
 # 로봇 인터페이스 QoS
@@ -61,8 +61,6 @@ class RetargetNode(Node):
         super().__init__('retarget_node')
 
         # 파라미터 선언
-        default_hand_config = os.path.join(
-            get_package_share_directory('vision_retarget'), 'config', 'inspire_hand_right_dexpilot.yml')
         default_robot_urdf_dir = os.path.join(get_package_share_directory('rby1_description'), 'urdf')
         default_robot_urdf = os.path.join(default_robot_urdf_dir, 'rby1_inspire.urdf')
         self.declare_parameter('body_topic', '/pose/bodies')
@@ -71,11 +69,13 @@ class RetargetNode(Node):
         self.declare_parameter('enable_head', True)
         self.declare_parameter('enable_hand', True)
         self.declare_parameter('hand_only', False)
-        self.declare_parameter('hand_config_path', default_hand_config)
-        self.declare_parameter('hand_urdf_dir', default_robot_urdf_dir)
+        hand_options = {key: self.declare_parameter(key, value).value for key, value in hand_parameters().items()}
         self.declare_parameter('robot_urdf_path', default_robot_urdf)
-        self.declare_parameter('flip_left_thumb_rotate', False)
         self.declare_parameter('arm_straight_elbow_bend_range', [5.0, 30.0])
+        wrist_defaults = dict(tau=0.12, jump_deg=25.0, confirm_s=0.12,
+                              consistency_deg=10.0, hold_deg=2.0, release_deg=4.0)
+        for name, value in wrist_defaults.items():
+            self.declare_parameter(f'wrist_filter_{name}', value)
         self.declare_parameter('head_yaw_sign', 1.0)
         self.declare_parameter('head_pitch_sign', 1.0)
         self.declare_parameter('head_yaw_limits', [-0.5, 0.5])
@@ -98,18 +98,23 @@ class RetargetNode(Node):
         # 손 리타게터 (dex-retargeting, Inspire)
         self._hand_retargeter = None
         if self._enable_hand:
-            self._hand_retargeter = InspireHandRetargeter(
-                config_path=self.get_parameter('hand_config_path').value,
-                urdf_dir=self.get_parameter('hand_urdf_dir').value,
-                flip_left_thumb_rotate=self.get_parameter('flip_left_thumb_rotate').value,
-                logger=self.get_logger())
+            self._hand_retargeter = InspireHandRetargeter.from_parameters(hand_options, self.get_logger())
 
         # 팔 해석적 IK 와 팔 리타게터
         self._arm_ik = RobotArmIk(
             self.get_parameter('robot_urdf_path').value,
             straight_elbow_bend_range=tuple(self.get_parameter('arm_straight_elbow_bend_range').value),
             logger=self.get_logger())
-        self._arm_retargeters = {side: ArmRetargeter(side, self._arm_ik) for side in ARM_SIDES}
+        wrist_options = {name: self.get_parameter(f'wrist_filter_{name}').value for name in wrist_defaults}
+        position_defaults = dict(accel_std=5.0, elbow_std_mm=8.0, wrist_std_mm=12.0,
+                                 length_std_mm=6.0, dof=12.0)
+        position_options = {
+            name: self.declare_parameter(f'arm_position_filter_{name}', value).value
+            for name, value in position_defaults.items()}
+        self._arm_retargeters = {
+            side: ArmRetargeter(side, self._arm_ik, wrist_options, position_options) for side in ARM_SIDES}
+        self.get_logger().info(f'팔 위치 EKF: {position_options}')
+        self.get_logger().info(f'손목 회전 필터: {wrist_options}')
 
         # 머리 리타게터
         self._head_retargeter = HeadRetargeter(
@@ -151,6 +156,7 @@ class RetargetNode(Node):
 
         # 로봇 입력 발행 (팔·머리 관절 목표, 손 목표)
         self._joint_target_publisher = self.create_publisher(JointState, '/robot/joint_target', STREAM_QOS)
+        self._base_follow = self.create_publisher(Header, "/robot/base_follow", QUEUE_QOS)
         self._hand_target_publisher = self.create_publisher(JointState, '/robot/hand_target', QUEUE_QOS)
 
         # 로봇 ready 복귀 서비스 (대상 사람 변경 시 호출), 팔 제어 모드 전환 서비스
@@ -190,6 +196,8 @@ class RetargetNode(Node):
         if control_mode != self._control_mode or sync_epoch != self._sync_epoch:
             self.get_logger().info(f'제어 상태: {control_mode} (sync_epoch {sync_epoch})')
             self._resync_pending = {'head'}
+            for retargeter in self._arm_retargeters.values():
+                retargeter.reset_filters()
         # 대상 변경으로 ready 복귀 후 following 진입하면 정지 시작
         if control_mode == FOLLOWING_MODE and self._control_mode != FOLLOWING_MODE and self._home_pause_pending:
             self._home_pause_pending = False
@@ -261,7 +269,11 @@ class RetargetNode(Node):
         joint_positions = []
         for hand_pose in hand_array_msg.hands:
             keypoints_3d = np.array([[point.x, point.y, point.z] for point in hand_pose.keypoints_3d])
-            commands = self._hand_retargeter.retarget(hand_pose.side, keypoints_3d)
+            try:
+                commands = self._hand_retargeter.retarget(hand_pose.side, keypoints_3d)
+            except (ValueError, RuntimeError) as error:
+                self.get_logger().warn(f'[{hand_pose.side}] 손 목표 거부: {error}', throttle_duration_sec=2.0)
+                continue
             joint_names += [f'{hand_pose.side}_{name}' for name in self._hand_retargeter.actuator_names]
             joint_positions += [float(command) for command in commands]
 
@@ -311,6 +323,9 @@ class RetargetNode(Node):
     def check_target_change(self, track_id, is_reacquired):
         """following 중 대상 ID 가 바뀌었거나 다시 잡히면 /robot/ready 를 호출하고 True 를 반환한다 (returning 중엔 기록만)."""
         is_new_target = track_id != self._followed_track_id or is_reacquired
+        if is_new_target:
+            for retargeter in self._arm_retargeters.values():
+                retargeter.reset_filters()
 
         # 로봇이 ready 로 가는 중에 새 대상이 잡히면 기록만 하고 복귀 후 정지 예약
         if self._control_mode == 'returning':
@@ -380,7 +395,7 @@ class RetargetNode(Node):
             for side in ARM_SIDES:
                 wrist_rotation = self.recent_fah_wrist_rotation(side, receive_time)
                 joint_angles = self._arm_retargeters[side].compute_joint_angles(
-                    joints_3d, torso_rotation, wrist_rotation)
+                    joints_3d, torso_rotation, wrist_rotation, frame_time=stamp.sec + stamp.nanosec * 1e-9)
                 joint_names += self._arm_ik.arm_joint_names(side)
                 joint_positions += [float(angle) for angle in joint_angles]
             self._publish_counts['arm'] += 1
@@ -402,6 +417,8 @@ class RetargetNode(Node):
         joint_target_msg.name = joint_names
         joint_target_msg.position = joint_positions
         self._joint_target_publisher.publish(joint_target_msg)
+        if self._enable_arm:
+            self._base_follow.publish(Header(stamp=stamp))
 
     def recent_fah_wrist_rotation(self, side, receive_time):
         """human_lost_timeout 안에 받은 FAH 손목 회전(카메라 좌표), 없으면 None."""
@@ -467,7 +484,7 @@ class RetargetNode(Node):
             pose_error = arm_retargeter.last_pose_error
             if pose_error is not None:
                 pose_error_texts.append(
-                    f'{side}({arm_retargeter.hand_rotation_source}) 손목 {pose_error["hand_position"] * 100:.1f}cm '
+                    f'{side}({arm_retargeter.hand_rotation_source}, 회전 보류 {arm_retargeter.wrist_rejected_count}회) 손목 {pose_error["hand_position"] * 100:.1f}cm '
                     f'손가락 {np.rad2deg(pose_error["finger"]):.0f}° 손바닥 {np.rad2deg(pose_error["palm"]):.0f}° '
                     f'상완 {np.rad2deg(pose_error["upper_arm"]):.0f}° 전완 {np.rad2deg(pose_error["forearm"]):.0f}°')
 

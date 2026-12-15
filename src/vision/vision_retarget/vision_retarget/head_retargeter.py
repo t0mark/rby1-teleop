@@ -6,8 +6,8 @@
 """
 import numpy as np
 
-from vision_retarget.body_frame import compute_torso_frame
-from vision_retarget.mhr70 import MHR70_EAR, MHR70_NOSE
+from arm_retarget.body_frame import compute_torso_frame
+from arm_retarget.mhr70 import MHR70_EAR, MHR70_NOSE
 
 
 def compute_head_angles(joints_3d):

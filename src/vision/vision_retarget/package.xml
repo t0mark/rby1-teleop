@@ -15,6 +15,8 @@
   <exec_depend>rby1_teleop_msgs</exec_depend>
   <exec_depend>rby1_description</exec_depend>
 
+  <exec_depend>arm_retarget</exec_depend>
+  <exec_depend>hand_retarget</exec_depend>
   <export>
     <build_type>ament_python</build_type>
   </export>
