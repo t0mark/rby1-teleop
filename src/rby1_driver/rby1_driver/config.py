@@ -36,9 +36,8 @@ MOBILITY_TIMEOUT_S = 0.5
 CM_UNLIMITED_MODE = True
 # 머리 관절 위치 PID 게인 {관절명: (P, I, D)}: Control Manager 활성화 전에 1회 적용
 HEAD_PID_GAINS = {"head_0": (200, 0, 8000), "head_1": (200, 0, 8000)}
-# 관절 임피던스 게인 {torso/arm: stiffness(Nm/rad)·토크 제한(Nm)·감쇠비}
+# 관절 임피던스 게인 {arm: stiffness(Nm/rad)·토크 제한(Nm)·감쇠비}
 IMPEDANCE_GAINS = {
-    "torso": {"stiffness": [500.0] * 6, "torque_limit": [600.0] * 6, "damping_ratio": 0.7},
     # 팔 관절별 강성(Nm/rad)·토크 제한(Nm)·감쇠비
     "arm": {
         "stiffness": [150.0, 150.0, 150.0, 120.0, 80.0, 80.0, 60.0],

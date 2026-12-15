@@ -4,7 +4,7 @@
 서보 투입·Control Manager 활성화는 제어 시작 시 prepare_control()에서만 한다.
 
 명령: IK 관절각을 목표로 하는 스트림
-    body = torso(6) + right_arm(7) + left_arm(7) 각각 JointImpedanceControlCommand, head(2) JointPositionCommand.
+    right_arm(7) + left_arm(7) JointImpedanceControlCommand, torso(6) + head(2) JointPositionCommand.
     관절 순서는 SDK 구성요소 순서(torso_0.., right_arm_0.., left_arm_0.., head_0..)대로 이름에서 조립한다.
 이동부: 몸 스트림과 별도의 이동부 스트림으로 SE2VelocityCommand(vx, vy, wz)를 보낸다.
 
@@ -350,10 +350,10 @@ class Rby1Robot:
         min_time = dt * config.CONTROL_MIN_TIME_FACTOR
         hold_time = config.CONTROL_HOLD_TIME_S
         try:
-            # 몸통(토르소·양팔) 임피던스 명령과 머리 위치 명령을 조립해 전송
+            # 양팔 임피던스 명령과 토르소·머리 위치 명령을 조립해 전송
             body = (
                 rby.BodyComponentBasedCommandBuilder()
-                .set_torso_command(self._impedance_command(named, _TORSO, "torso", min_time, hold_time))
+                .set_torso_command(self._joint_command(named, _TORSO, min_time, hold_time))
                 .set_right_arm_command(self._impedance_command(named, _RIGHT_ARM, "arm", min_time, hold_time))
                 .set_left_arm_command(self._impedance_command(named, _LEFT_ARM, "arm", min_time, hold_time))
             )

@@ -1,9 +1,4 @@
-# ROS 2 통신 설정: interface PC와 같은 도메인, 공유 메모리 + localhost·랜 UDP 전송 프로필
-x-env: &env
-  ROS_DOMAIN_ID: 0
-  RMW_IMPLEMENTATION: rmw_fastrtps_cpp
-  ROS_AUTOMATIC_DISCOVERY_RANGE: SUBNET
-  FASTRTPS_DEFAULT_PROFILES_FILE: /workspace/docker/fastdds_lan.xml
+name: robot
 
 services:
   # 로봇 드라이버: rby1 본체(/rby1/*), Inspire 손(/rby1/hand/*), D455 머리 카메라(/rby1/camera/color/*)
@@ -21,11 +16,12 @@ services:
     restart: unless-stopped
     # SIGTERM 후 스트림 닫기·연결 종료 대기 시간
     stop_grace_period: 30s
+    # ROS 2 통신 설정: interface PC 와 같은 도메인, 공유 메모리 + localhost·랜 UDP 전송 프로필
     environment:
-      <<: *env
+      ROS_DOMAIN_ID: 0
+      FASTRTPS_DEFAULT_PROFILES_FILE: /workspace/docker/fastdds_lan.xml
     volumes:
-      - ../src:/workspace/src
-      - ./fastdds_lan.xml:/workspace/docker/fastdds_lan.xml:ro
+      - ..:/workspace
       # 장치 노드 전체 노출 (D455 UVC·USB, 열 수 있는 장치는 아래 cgroup 규칙으로 제한)
       - /dev:/dev
     # USB(189)·V4L(81) 문자 장치만 접근 허용 (D455)
@@ -38,9 +34,5 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    # 시작 시 마운트된 src/ 를 빌드하고 드라이버 일괄 실행 (손·카메라 끄기: DRIVER_ARGS="hand:=false camera:=false")
-    command: >
-      bash -c "colcon --log-base /root/ros_ws/log build --base-paths /workspace/src
-      --build-base /root/ros_ws/build --install-base /root/ros_ws/install &&
-      source /root/ros_ws/install/setup.bash &&
-      exec ros2 launch rby1_driver robot.launch.py ${DRIVER_ARGS:-}"
+    # 시작 시 마운트된 src/ 를 /root/ros_ws 에 빌드하고 드라이버 일괄 실행 (손·카메라 끄기: DRIVER_ARGS="hand:=false camera:=false")
+    command: bash -c "colcon build --base-paths /workspace/src && source install/setup.bash && exec ros2 launch rby1_driver robot.launch.py ${DRIVER_ARGS:-}"

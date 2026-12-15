@@ -90,3 +90,7 @@ cmd_vel이 0.5초 동안 없으면 정지 명령을 3주기 보낸 뒤 이동부
 | 팔이 명령보다 처진다 | 임피던스 제어의 정상 특성이다(손·어댑터 무게). `IMPEDANCE_GAINS`의 팔 강성으로 줄인다 |
 | 카메라 영상이 없다 | 로그의 `D455 열기 실패`·`영상 발행` 주기를 본다. 카메라는 연결될 때까지 2초마다 다시 연다 |
 | 컨테이너 셸에서 `ros2`를 못 찾는다 | `docker exec ... bash`는 엔트리포인트를 거치지 않는다. `docker exec -it airlab_hw_robot /ros_entrypoint.sh bash`로 들어간다 |
+
+### 텔레오퍼레이션 연동
+
+자동 이동은 interface의 control이 담당한다. 최초 제어 전에 앞바퀴 전단과 상판 끝 간격을 55 cm로 맞춘다. 양쪽 바퀴 위치(rad)를 /rby1/joint_states에 포함해야 한다. 토르소와 머리는 JointPositionCommand, 양팔은 JointImpedanceControlCommand로 구동한다. 추종 중 토르소 목표는 ready 자세다.
