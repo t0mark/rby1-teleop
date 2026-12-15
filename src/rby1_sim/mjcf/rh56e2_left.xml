@@ -1,0 +1,69 @@
+<mujocoinclude>
+  <body name="left_rh56e2" quat="0 0.707106781 -0.707106781 0">
+    <body name="left_thumb_yaw" pos="0.0269 0.02101 0.0689" quat="1.0 0.0 0.0 0.0" gravcomp="1">
+      <inertial mass="0.00746" pos="0.000892587 0.000344905 0.00159994" quat="0.985466 0.00605548 0.115048 0.124838" diaginertia="1.34891e-07 1.09691e-07 6.68155e-08" />
+      <joint name="left_thumb_yaw_joint" axis="0.0 0.0 1.0" range="-0.0724 1.5857" armature="0.001" damping="0.01" actuatorfrcrange="-10 10" />
+      <geom type="mesh" mesh="rh56_left_thumb_yaw" contype="4" conaffinity="121" rgba="0.7 0.7 0.7 1" solref="0.005 1" friction="1.2 0.02 0.001" condim="4" />
+      <body name="left_thumb_distal" pos="0.0073431 0.011232 0.0052" quat="0.0922934 0.0922938 -0.701059 -0.701056" gravcomp="1">
+        <inertial mass="0.04264" pos="-0.0138339 0.0119064 -0.00884569" quat="0.339099 0.616994 -0.346953 0.61964" diaginertia="1.35099e-06 1.11818e-06 9.45891e-07" />
+        <joint name="left_thumb_distal_joint" axis="0.0 0.0 -1.0" range="-0.0801 0.7379" armature="0.001" damping="0.01" actuatorfrcrange="-10 10" />
+        <geom type="mesh" mesh="rh56_left_thumb_distal" contype="4" conaffinity="121" rgba="0.7 0.7 0.7 1" solref="0.005 1" friction="1.2 0.02 0.001" condim="4" />
+        <body name="left_thumb_intermediate" pos="-0.031403 0.021069 -0.001299" quat="1.0 0.0 0.0 0.0" gravcomp="1">
+          <inertial mass="0.01501" pos="-0.01088 0.00425953 -0.00765017" quat="0.658975 0.658192 0.25762 0.25723" diaginertia="6.12204e-07 5.33624e-07 4.10736e-07" />
+          <joint name="left_thumb_intermediate_joint" axis="0.0 0.0 -1.0" range="-0.0643 0.5921" armature="0.001" damping="0.01" actuatorfrcrange="-10 10" />
+          <geom type="mesh" mesh="rh56_left_thumb_intermediate" contype="4" conaffinity="121" rgba="0.7 0.7 0.7 1" solref="0.005 1" friction="1.2 0.02 0.001" condim="4" />
+          <body name="left_thumb_tip_bend" pos="-0.021903 0.012816 -0.0003" quat="1.0 0.0 0.0 0.0" gravcomp="1">
+            <inertial mass="0.00972" pos="-0.0163214 0.00521929 -0.00735104" quat="0.627029 0.627613 0.325723 0.326866" diaginertia="9.57486e-07 8.99824e-07 4.16613e-07" />
+            <joint name="left_thumb_tip_bend_joint" axis="0.0 0.0 -1.0" range="-0.061 3.14" armature="0.001" damping="0.01" actuatorfrcrange="-10 10" />
+            <geom type="mesh" mesh="rh56_left_thumb_tip_bend" contype="4" conaffinity="121" rgba="0.7 0.7 0.7 1" solref="0.005 1" friction="1.2 0.02 0.001" condim="4" />
+            <site name="left_thumb_tip" pos="-0.028987 0.017301 -0.0073513" size="0.001" rgba="0 0 0 0" />
+          </body>
+        </body>
+      </body>
+    </body>
+    <body name="left_index_proximal" pos="0.038679 0.00056467 0.1564" quat="0.508647 0.491199 -0.491201 -0.508648" gravcomp="1">
+      <inertial mass="0.02841" pos="-0.00219465 0.0127401 0.0066496" quat="0.468005 0.529889 -0.46825 0.53003" diaginertia="1.17474e-06 1.14066e-06 5.41141e-07" />
+      <joint name="left_index_proximal_joint" axis="0.0 0.0 1.0" range="-0.0183 1.5711" armature="0.001" damping="0.01" actuatorfrcrange="-10 10" />
+      <geom type="mesh" mesh="rh56_left_index_proximal" contype="8" conaffinity="117" rgba="0.7 0.7 0.7 1" solref="0.005 1" friction="1.2 0.02 0.001" condim="4" />
+      <body name="left_index_distal" pos="-0.0034259 0.032596 0.00055" quat="1.0 0.0 0.0 0.0" gravcomp="1">
+        <inertial mass="0.01218" pos="0.000533234 0.0253408 0.00609265" quat="0.702982 0.703806 0.0736033 0.0711084" diaginertia="2.1902e-06 2.14357e-06 2.91787e-07" />
+        <joint name="left_index_distal_joint" axis="0.0 0.0 1.0" range="-0.0199 3.14" armature="0.001" damping="0.01" actuatorfrcrange="-10 10" />
+        <geom type="mesh" mesh="rh56_left_index_distal" contype="8" conaffinity="117" rgba="0.7 0.7 0.7 1" solref="0.005 1" friction="1.2 0.02 0.001" condim="4" />
+        <site name="left_index_tip" pos="-0.0086237 0.052572 0.0060954" size="0.001" rgba="0 0 0 0" />
+      </body>
+    </body>
+    <body name="left_middle_proximal" pos="0.0171 0.00056467 0.157" quat="0.499998 0.5 -0.500002 -0.5" gravcomp="1">
+      <inertial mass="0.02841" pos="-0.00219465 0.0127401 0.0066496" quat="0.468005 0.529889 -0.468249 0.53003" diaginertia="1.17474e-06 1.14066e-06 5.41141e-07" />
+      <joint name="left_middle_proximal_joint" axis="0.0 0.0 1.0" range="-0.029 1.5408" armature="0.001" damping="0.01" actuatorfrcrange="-10 10" />
+      <geom type="mesh" mesh="rh56_left_middle_proximal" contype="16" conaffinity="109" rgba="0.7 0.7 0.7 1" solref="0.005 1" friction="1.2 0.02 0.001" condim="4" />
+      <body name="left_middle_distal" pos="-0.0034259 0.032596 0.00055" quat="1.0 0.0 0.0 0.0" gravcomp="1">
+        <inertial mass="0.01561" pos="-9.24135e-05 0.0270345 0.00610059" quat="0.703663 0.703671 0.0696318 0.0696875" diaginertia="2.67721e-06 2.62954e-06 3.19698e-07" />
+        <joint name="left_middle_distal_joint" axis="0.0 0.0 1.0" range="-0.0315 3.14" armature="0.001" damping="0.01" actuatorfrcrange="-10 10" />
+        <geom type="mesh" mesh="rh56_left_middle_distal" contype="16" conaffinity="109" rgba="0.7 0.7 0.7 1" solref="0.005 1" friction="1.2 0.02 0.001" condim="4" />
+        <site name="left_middle_tip" pos="-0.0098294 0.056051 0.0061006" size="0.001" rgba="0 0 0 0" />
+      </body>
+    </body>
+    <body name="left_ring_proximal" pos="-0.0045302 0.00056467 0.15683" quat="0.486728 0.512927 -0.512929 -0.48673" gravcomp="1">
+      <inertial mass="0.02841" pos="-0.00219465 0.0127401 0.0066496" quat="0.468004 0.529888 -0.46825 0.530031" diaginertia="1.17474e-06 1.14066e-06 5.41141e-07" />
+      <joint name="left_ring_proximal_joint" axis="0.0 0.0 1.0" range="-0.0183 1.5711" armature="0.001" damping="0.01" actuatorfrcrange="-10 10" />
+      <geom type="mesh" mesh="rh56_left_ring_proximal" contype="32" conaffinity="93" rgba="0.7 0.7 0.7 1" solref="0.005 1" friction="1.2 0.02 0.001" condim="4" />
+      <body name="left_ring_distal" pos="-0.0034259 0.032596 0.00055" quat="1.0 0.0 0.0 0.0" gravcomp="1">
+        <inertial mass="0.01281" pos="0.00053323 0.0253408 0.00609266" quat="0.702982 0.703805 0.0736097 0.071102" diaginertia="2.1902e-06 2.14357e-06 2.91787e-07" />
+        <joint name="left_ring_distal_joint" axis="0.0 0.0 1.0" range="-0.0199 3.14" armature="0.001" damping="0.01" actuatorfrcrange="-10 10" />
+        <geom type="mesh" mesh="rh56_left_ring_distal" contype="32" conaffinity="93" rgba="0.7 0.7 0.7 1" solref="0.005 1" friction="1.2 0.02 0.001" condim="4" />
+        <site name="left_ring_tip" pos="-0.0086237 0.052572 0.0060954" size="0.001" rgba="0 0 0 0" />
+      </body>
+    </body>
+    <body name="left_little_proximal" pos="-0.025916 0.00056467 0.15365" quat="0.47315 0.525478 -0.52548 -0.473152" gravcomp="1">
+      <inertial mass="0.02841" pos="-0.00219465 0.0127401 0.00664961" quat="0.468003 0.529888 -0.468251 0.530031" diaginertia="1.17474e-06 1.14066e-06 5.41141e-07" />
+      <joint name="left_little_proximal_joint" axis="0.0 0.0 1.0" range="-0.0163 1.6366" armature="0.001" damping="0.01" actuatorfrcrange="-10 10" />
+      <geom type="mesh" mesh="rh56_left_little_proximal" contype="64" conaffinity="61" rgba="0.7 0.7 0.7 1" solref="0.005 1" friction="1.2 0.02 0.001" condim="4" />
+      <body name="left_little_distal" pos="-0.0034259 0.032596 0.00055" quat="1.0 0.0 0.0 0.0" gravcomp="1">
+        <inertial mass="0.00957" pos="0.00142964 0.0206394 0.0060998" quat="0.702311 0.70226 0.0825458 0.0823173" diaginertia="1.19981e-06 1.15054e-06 2.13272e-07" />
+        <joint name="left_little_distal_joint" axis="0.0 0.0 1.0" range="-0.0176 3.14" armature="0.001" damping="0.01" actuatorfrcrange="-10 10" />
+        <geom type="mesh" mesh="rh56_left_little_distal" contype="64" conaffinity="61" rgba="0.7 0.7 0.7 1" solref="0.005 1" friction="1.2 0.02 0.001" condim="4" />
+        <site name="left_little_tip" pos="-0.0063973 0.042707 0.0061154" size="0.001" rgba="0 0 0 0" />
+      </body>
+    </body>
+  </body>
+</mujocoinclude>

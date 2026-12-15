@@ -1,0 +1,26 @@
+<mujocoinclude>
+  <mesh name="rh56_left_index_distal" file="rh56_left_index_distal.stl" />
+  <mesh name="rh56_left_index_proximal" file="rh56_left_index_proximal.stl" />
+  <mesh name="rh56_left_little_distal" file="rh56_left_little_distal.stl" />
+  <mesh name="rh56_left_little_proximal" file="rh56_left_little_proximal.stl" />
+  <mesh name="rh56_left_middle_distal" file="rh56_left_middle_distal.stl" />
+  <mesh name="rh56_left_middle_proximal" file="rh56_left_middle_proximal.stl" />
+  <mesh name="rh56_left_ring_distal" file="rh56_left_ring_distal.stl" />
+  <mesh name="rh56_left_ring_proximal" file="rh56_left_ring_proximal.stl" />
+  <mesh name="rh56_left_thumb_distal" file="rh56_left_thumb_distal.stl" />
+  <mesh name="rh56_left_thumb_intermediate" file="rh56_left_thumb_intermediate.stl" />
+  <mesh name="rh56_left_thumb_tip_bend" file="rh56_left_thumb_tip_bend.stl" />
+  <mesh name="rh56_left_thumb_yaw" file="rh56_left_thumb_yaw.stl" />
+  <mesh name="rh56_right_index_distal" file="rh56_right_index_distal.stl" />
+  <mesh name="rh56_right_index_proximal" file="rh56_right_index_proximal.stl" />
+  <mesh name="rh56_right_little_distal" file="rh56_right_little_distal.stl" />
+  <mesh name="rh56_right_little_proximal" file="rh56_right_little_proximal.stl" />
+  <mesh name="rh56_right_middle_distal" file="rh56_right_middle_distal.stl" />
+  <mesh name="rh56_right_middle_proximal" file="rh56_right_middle_proximal.stl" />
+  <mesh name="rh56_right_ring_distal" file="rh56_right_ring_distal.stl" />
+  <mesh name="rh56_right_ring_proximal" file="rh56_right_ring_proximal.stl" />
+  <mesh name="rh56_right_thumb_distal" file="rh56_right_thumb_distal.stl" />
+  <mesh name="rh56_right_thumb_intermediate" file="rh56_right_thumb_intermediate.stl" />
+  <mesh name="rh56_right_thumb_tip_bend" file="rh56_right_thumb_tip_bend.stl" />
+  <mesh name="rh56_right_thumb_yaw" file="rh56_right_thumb_yaw.stl" />
+</mujocoinclude>

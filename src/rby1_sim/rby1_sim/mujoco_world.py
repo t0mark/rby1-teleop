@@ -25,11 +25,6 @@ HAND_SIDES = ('left', 'right')
 FINGER_NAMES = ('little', 'ring', 'middle', 'index', 'thumb_bend', 'thumb_rotate')
 BENDING_FINGERS = ('little', 'ring', 'middle', 'index')
 
-# 굽힘 → 손 모델 관절각: 네 손가락 최대각 [deg], 엄지 (기준 굽힘, 범위 [deg])
-FINGER_MAX_DEGREES = 80.0
-THUMB_ROTATE_MAPPING = (0.7, 75.0)
-THUMB_BEND_MAPPING = (0.45, 83.0)
-
 # 손가락 서보 토크 → 손끝 힘 환산 팔 길이 [m], 힘 단위 환산 (N → g)
 FINGER_FORCE_LEVER = 0.05
 NEWTON_TO_GRAM = 1000.0 / 9.81
@@ -65,6 +60,10 @@ class MujocoWorld:
         self._finger_qpos_addresses = {
             side: np.array([self._model.jnt_qposadr[self._model.joint(name).id] for name in joint_names])
             for side, joint_names in self._finger_joint_names.items()}
+        # 좌우 거울상 모델의 동일한 구동 범위를 MJCF에서 읽는다
+        limits = np.array([self._model.joint(name).range for name in self._finger_joint_names['left']])
+        self._finger_lower, self._finger_upper = limits.T
+
         self._finger_actuator_ids = {
             side: np.array([self._model.actuator(name).id for name in joint_names])
             for side, joint_names in self._finger_joint_names.items()}
@@ -77,13 +76,21 @@ class MujocoWorld:
 
         # 초기 자세: 베이스 위치, 몸 관절, 손 펼침, 서보 목표도 같은 값
         self._data.qpos[self._base_qpos_address] = initial_base_position
-        self._data.ctrl[self._base_actuator_id] = initial_base_position
+        self._base_origin = initial_base_position
+        self._base_dof = self._model.joint(BASE_JOINT_NAME).dofadr[0]
+        self._torso = np.array(initial_body_positions[:6], dtype=float)
         self._data.qpos[self._body_qpos_addresses] = initial_body_positions
         self._data.ctrl[self._body_actuator_ids] = initial_body_positions
         for side in HAND_SIDES:
             open_angles = self.bends_to_finger_angles(np.zeros(len(FINGER_NAMES)))
             self._data.qpos[self._finger_qpos_addresses[side]] = open_angles
             self._data.ctrl[self._finger_actuator_ids[side]] = open_angles
+        # 펼침 하한이 음수인 연동 관절도 같은 자세에서 시작한다
+        for index in range(self._model.neq):
+            if self._model.eq_type[index] == mujoco.mjtEq.mjEQ_JOINT:
+                child = self._model.jnt_qposadr[self._model.eq_obj1id[index]]
+                parent = self._model.jnt_qposadr[self._model.eq_obj2id[index]]
+                self._data.qpos[child] = self._model.eq_data[index, 1] * self._data.qpos[parent]
         mujoco.mj_forward(self._model, self._data)
 
         # 장면 초기화용 자유 물체 초기 상태
@@ -123,22 +130,30 @@ class MujocoWorld:
         """물리를 한 스텝 진행한다."""
         with self._lock:
             mujoco.mj_step(self._model, self._data)
+            # 고정된 토르소는 외력으로 자세가 누적 변경되지 않게 한다.
+            self._data.qpos[self._body_qpos_addresses[:6]] = self._torso
+            self._data.qvel[self._body_qvel_addresses[:6]] = 0.0
 
     def set_body_targets(self, joint_names, positions):
         """몸 관절 서보 목표 [rad] 를 이름별로 설정한다 (모르는 이름은 무시). 반환: 설정한 관절 수."""
         target_count = 0
         with self._lock:
             for joint_name, position in zip(joint_names, positions):
-                if joint_name not in BODY_JOINT_NAMES:
+                if joint_name not in BODY_JOINT_NAMES[6:]:
                     continue
                 self._data.ctrl[self._body_actuator_ids[BODY_JOINT_NAMES.index(joint_name)]] = position
                 target_count += 1
         return target_count
 
-    def set_base_target(self, position):
-        """베이스 앞뒤 서보 목표 [m] 를 설정한다."""
+    def set_base_velocity(self, speed):
         with self._lock:
-            self._data.ctrl[self._base_actuator_id] = position
+            self._data.ctrl[self._base_actuator_id] = speed if np.isfinite(speed) else 0.0
+
+    def wheel_state(self):
+        """직진 슬라이드의 위치와 속도를 -Y축 바퀴 각도와 각속도로 환산한다."""
+        with self._lock:
+            distance = self._data.qpos[self._base_qpos_address] - self._base_origin
+            return float(-distance / 0.1), float(-self._data.qvel[self._base_dof] / 0.1)
 
     def base_position(self):
         """베이스 앞뒤 측정 위치 [m] 를 반환한다."""
@@ -160,22 +175,11 @@ class MujocoWorld:
     def bends_to_finger_angles(self, bends):
         """Inspire 굽힘 6개 (0~1) → 손 모델 관절각 [rad] (근위 네 손가락, 엄지 굽힘, 엄지 회전)."""
         bends = np.clip(np.asarray(bends, dtype=float), 0.0, 1.0)
-        bend_reference, bend_span = THUMB_BEND_MAPPING
-        rotate_reference, rotate_span = THUMB_ROTATE_MAPPING
-        return np.concatenate([
-            np.radians(FINGER_MAX_DEGREES) * bends[:4],
-            [np.radians(bend_span) * (bends[4] - bend_reference),
-             np.radians(rotate_span) * (bends[5] - rotate_reference)]])
+        return self._finger_lower + bends * (self._finger_upper - self._finger_lower)
 
     def finger_angles_to_bends(self, angles):
-        """손 모델 관절각 [rad] → Inspire 굽힘 6개 (0~1)."""
-        bend_reference, bend_span = THUMB_BEND_MAPPING
-        rotate_reference, rotate_span = THUMB_ROTATE_MAPPING
-        bends = np.concatenate([
-            angles[:4] / np.radians(FINGER_MAX_DEGREES),
-            [angles[4] / np.radians(bend_span) + bend_reference,
-             angles[5] / np.radians(rotate_span) + rotate_reference]])
-        return np.clip(bends, 0.0, 1.0)
+        """측정 관절각을 구동 범위 기준 굽힘으로 변환한다."""
+        return np.clip((angles - self._finger_lower) / (self._finger_upper - self._finger_lower), 0.0, 1.0)
 
     def set_hand_bends(self, side, bends):
         """한 손 굽힘 6개 (0~1) 를 손가락 서보 목표로 설정한다."""

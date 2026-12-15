@@ -187,6 +187,13 @@ def postprocess_robot_mjcf(mjcf_path, mesh_colors, floor_offset):
     base_joint = ET.Element('joint', {'name': BASE_JOINT_NAME, 'type': 'slide', 'axis': '1 0 0', 'range': BASE_JOINT_RANGE})
     base_body.insert(1, base_joint)
 
+    # 기존 손바닥 장착부에 RH56E2 손가락 기구학을 연결한다
+    for side in ('left', 'right'):
+        palm = mjcf_tree.find(f".//body[@name='{side}_hand_base']")
+        for finger in palm.findall('body'):
+            palm.remove(finger)
+        ET.SubElement(palm, 'include', file=f'rh56e2_{side}.xml')
+
     ET.indent(mjcf_tree)
     mjcf_tree.write(mjcf_path, encoding='unicode')
 
