@@ -1,6 +1,6 @@
 """RBY1 시각화용 관절 상태 노드: 로봇 몸 관절과 Inspire 손가락 측정값을 URDF 관절 하나의 JointState 로 합쳐 발행한다.
 
-  /robot/joint_states (몸 관절 rad) + /rby1/hand/joint_states (손가락 굽힘 0~1, {side}_{finger})
+  /robot/joint_states (몸 관절 rad) + /rby1/hand/joint_states (Inspire URDF 구동 관절 rad, 굽힘 = 각도 / 상한)
   → /rby1/viz/joint_states (URDF 전체 가동 관절, robot_state_publisher 입력)
 손가락 굽힘 → 손 모델 관절각 변환은 vr-teleop robot_model.hand_joint_positions 와 같다.
 로봇 상태가 없거나 끊기면 마지막 값(처음에는 0 자세)을 계속 발행해 모델이 RViz 에 보이도록 한다.
@@ -28,6 +28,17 @@ HAND_FINGERS = ('little', 'ring', 'middle', 'index')
 HAND_FINGER_MAX_DEG = 80.0
 HAND_THUMB_ROTATE = (0.7, 75.0)
 HAND_THUMB_BEND = (0.45, 83.0)
+
+# 하드웨어 손 구동 관절 이름 접미사와 관절 상한 [rad] (굽힘 순서 [little, ring, middle, index, thumb_bend, thumb_rotate],
+# robot 브랜치 inspire_driver config.HAND_JOINTS 와 같음)
+HW_HAND_JOINTS = (
+    ('little_1_joint', 1.4381),
+    ('ring_1_joint', 1.4381),
+    ('middle_1_joint', 1.4381),
+    ('index_1_joint', 1.4381),
+    ('thumb_2_joint', 0.5864),
+    ('thumb_1_joint', 1.1641),
+)
 
 # 로봇 측 토픽 QoS (QUEUE = RELIABLE · VOLATILE · KEEP_LAST 10)
 QUEUE_QOS = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE,
@@ -100,13 +111,12 @@ class RobotJointStateNode(Node):
         self._receive_counts['body'] += 1
 
     def hand_joint_state_callback(self, joint_state_msg):
-        """손가락 굽힘 측정값({side}_{finger}, 0~1)을 손별로 모아 손 관절각으로 갱신한다."""
-        curls_by_name = dict(zip(joint_state_msg.name, joint_state_msg.position))
-        finger_order = list(HAND_FINGERS) + ['thumb_bend', 'thumb_rotate']
+        """손 구동 관절 측정값({side}_{관절}, rad)을 손별로 굽힘(각도 / 상한)으로 바꿔 손 관절각으로 갱신한다."""
+        angles_by_name = dict(zip(joint_state_msg.name, joint_state_msg.position))
         for side in HAND_SIDES:
-            curl_names = [f'{side}_{finger}' for finger in finger_order]
-            if all(curl_name in curls_by_name for curl_name in curl_names):
-                curls = [curls_by_name[curl_name] for curl_name in curl_names]
+            joint_names = [f'{side}_{suffix}' for suffix, _ in HW_HAND_JOINTS]
+            if all(joint_name in angles_by_name for joint_name in joint_names):
+                curls = [angles_by_name[joint_name] / upper for joint_name, (_, upper) in zip(joint_names, HW_HAND_JOINTS)]
                 self._joint_positions.update(compute_hand_joint_positions(side, curls))
         self._last_receive_times['hand'] = time.time()
         self._receive_counts['hand'] += 1

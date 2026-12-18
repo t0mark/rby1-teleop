@@ -1,7 +1,7 @@
 // 페이지 엔트리포인트: 씬 구성, VR 진입/종료, 포즈 수집·업링크, 로봇·사람·카메라 영상 렌더링.
 //
 // - VR (Quest 3): 시점을 로봇 머리 카메라 위치에 고정한 로봇 시점으로 카메라 영상 스크린·로봇 몸(머리 제외)·HUD를 그린다.
-// - PC 브라우저: 로봇 전체·조작자 아바타·카메라 영상 스크린을 관찰하고, 시뮬 연결 시 수동 조작 패널을 제공한다.
+// - PC 브라우저: 로봇 전체·조작자 아바타·카메라 영상 스크린을 관찰한다.
 // 통신: RtcLink 하나의 state 채널(포즈·상태·명령)과 image 채널(카메라 JPEG) (net/rtc_link.js).
 // 입력: 손등 컨트롤러 포즈를 공통 샘플로 변환해 보낸다 (input/controller_input.js). 손가락은 서버의 Manus 장갑이 측정한다.
 // 명령: VR 진입 2초 후 start, VR 종료·세션 숨김 시 home(ready 복귀 후 해제).
@@ -14,7 +14,6 @@ import { ImageView } from "./render/image_view.js";
 import { ControllerInput } from "./input/controller_input.js";
 import { createXR, enterVR, isVRSupported } from "./xr/xr_session.js";
 import { RtcLink } from "./net/rtc_link.js";
-import { ManualControl } from "./manual_control.js";
 
 // HUD 갱신 주기(ms)
 const HUD_INTERVAL_MS = 100;
@@ -52,7 +51,7 @@ async function boot() {
     const hud = new Hud(scene, overlayEl);
     const robotView = new RobotView(scene);
     const imageView = new ImageView(scene, robotView);
-    const robotStatus = { source: "?", live: false, armed: null };
+    const robotStatus = { live: false, armed: null };
 
     // immersive-vr 지원 기기에서만 XR 경험을 만든다
     const vrSupported = await isVRSupported();
@@ -91,7 +90,6 @@ async function boot() {
             human,
             // 마지막 중계 포즈 샘플과 수신 시각(ms)
             relayState: { sample: null, receivedAtMs: 0 },
-            manual: new ManualControl(),
         };
 
         // 연결 생성
@@ -103,10 +101,6 @@ async function boot() {
 
         // 데스크톱 HUD 주기 갱신
         setInterval(() => _updateDesktopHud(hud, desktop.relayState, robotStatus, imageView), HUD_INTERVAL_MS);
-
-        // 수동 조작 연결
-        desktop.manual.setLink(rtc);
-        window.__teleop_manual = desktop.manual;
     }
 
     // 렌더 루프·창 크기 대응
@@ -139,7 +133,6 @@ function _routeRobotMessage(msg, robotView, imageView, status) {
     // 로봇 상태: 링크 자세·HUD 상태 갱신
     if (msg.type === "robot_state") {
         robotView.applyState(msg);
-        status.source = msg.source ?? "?";
         status.live = Boolean(msg.live);
         status.armed = msg.armed ?? null;
         return true;
@@ -157,11 +150,8 @@ function _routeRobotMessage(msg, robotView, imageView, status) {
  * 데스크톱 state 채널 메시지를 로봇·사람 아바타로 라우팅한다. 반환값 없음.
  */
 function _routeDesktopMessage(msg, desktop) {
-    // 로봇 메시지 (수동 조작 패널은 시뮬 연결일 때만 활성)
-    if (_routeRobotMessage(msg, desktop.robotView, desktop.imageView, desktop.robotStatus)) {
-        desktop.manual.setSimMode(desktop.robotStatus.source === "sim");
-        return;
-    }
+    // 로봇 메시지
+    if (_routeRobotMessage(msg, desktop.robotView, desktop.imageView, desktop.robotStatus)) return;
 
     // 중계된 포즈 샘플: 아바타 자세 갱신·HUD용 보관
     desktop.human.update(msg);
@@ -190,14 +180,13 @@ function _imageStatus(imageView) {
 }
 
 /**
- * HUD용 로봇 상태 문자열(공급자, 측정값 유무, 제어 상태 안내)을 반환한다.
+ * HUD용 로봇 상태 문자열(측정값 유무, 제어 상태 안내)을 반환한다.
  * hint: 기기별 조작 안내 {idle, armed} (없으면 기본 안내).
  */
 function _robotStatus(status, hint = DEFAULT_CONTROL_HINT) {
-    const sourceLabel = status.source === "robot" ? "실로봇" : "시뮬레이션";
     const armedLabel = status.armed === null ? "" :
         status.armed ? ` | ${hint.armed}` : ` | ${hint.idle}`;
-    return `${sourceLabel}${status.live ? "" : " (측정값 없음)"}${armedLabel}`;
+    return `${status.live ? "측정값 수신" : "측정값 없음"}${armedLabel}`;
 }
 
 /**

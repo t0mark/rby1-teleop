@@ -1,6 +1,6 @@
 """로봇 시각화: control 노드의 상태 토픽으로 웹 표시 메시지(robot_config·robot_state)를 만들어 허브로 방송한다.
 
-데이터 흐름: /robot/joint_states·/rby1/hand/joint_states·/robot/armed·/robot/status(하드웨어 종류)
+데이터 흐름: /robot/joint_states·/rby1/hand/joint_states·/robot/armed
              → 전체 모델 FK(손가락 굽힘 → 손 모델 관절각 포함) → WebXR 좌표 변환 → RtcHub robot_state (ROBOT_STATE_RATE_HZ)
 접속 시 1회 보내는 robot_config(링크별 메시·origin, 카메라 메시)는 기동 시 URDF에서 한 번 만든다.
 관절 측정값이 ROBOT_STATE_STALE_S 넘게 끊기면 ready pose로 그리고, 손가락 측정값이 끊기면 펼친 손으로 그린다.
@@ -17,7 +17,7 @@ import numpy as np
 import pinocchio as pin
 from scipy.spatial.transform import Rotation as R
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Bool, String
+from std_msgs.msg import Bool
 
 from rby1_control.robot.robot_model import RobotModel, load_fixed_urdf_xml
 from rby1_control.ros import interfaces
@@ -81,13 +81,12 @@ class RobotVisualizer:
         self._visuals = self._parse_visuals(load_fixed_urdf_xml(config.RBY1_URDF))
         self._visual_frame_ids = {name: self._robot_model.full_model.getFrameId(name) for name in self._visuals}
 
-        # 최신 로봇 상태: 관절 측정값·손가락 측정값과 수신 시각, 제어 중 여부, 하드웨어 종류(sim·rby1)
+        # 최신 로봇 상태: 관절 측정값·손가락 측정값과 수신 시각, 제어 중 여부
         self._joints: dict[str, float] | None = None
         self._joints_rx_mono = 0.0
         self._fingers: dict[str, list[float]] = {}
         self._fingers_rx_mono = 0.0
         self._armed: bool | None = None
-        self._device: str | None = None
 
         # 통계: 방송 횟수·측정값 수신 여부와 통계 시작 시각
         self._sent = 0
@@ -115,7 +114,6 @@ class RobotVisualizer:
             JointState, interfaces.TOPIC_HAND_JOINT_STATES, self._on_hand_joint_states, interfaces.STREAM_QOS,
         )
         node.create_subscription(Bool, interfaces.TOPIC_ROBOT_ARMED, self._on_armed, interfaces.LATCHED_QOS)
-        node.create_subscription(String, interfaces.TOPIC_ROBOT_STATUS, self._on_robot_status, interfaces.LATCHED_QOS)
 
         # 방송·상태 로그 타이머
         node.create_timer(1.0 / config.ROBOT_STATE_RATE_HZ, self._broadcast_state)
@@ -173,17 +171,13 @@ class RobotVisualizer:
         self._joints_rx_mono = time.monotonic()
 
     def _on_hand_joint_states(self, message: JointState):
-        """손가락 측정값 수신 콜백: 굽힘 {left/right: [6] 0-1}과 수신 시각을 보관한다. 반환값 없음."""
-        self._fingers = interfaces.joint_state_to_fingers(message)
+        """손 관절 측정값(rad) 수신 콜백: 굽힘 {left/right: [6] 0-1}으로 바꿔 수신 시각과 함께 보관한다. 반환값 없음."""
+        self._fingers = interfaces.hw_hand_state_to_fingers(message)
         self._fingers_rx_mono = time.monotonic()
 
     def _on_armed(self, message: Bool):
         """제어 중 여부 수신 콜백: 값을 보관한다. 반환값 없음."""
         self._armed = bool(message.data)
-
-    def _on_robot_status(self, message: String):
-        """로봇 상태 수신 콜백: 하드웨어 종류(sim·rby1)를 보관한다. 반환값 없음."""
-        self._device = json.loads(message.data).get("device")
 
     # ── 방송 (실행기 스레드 → asyncio 루프) ──────────────────────────────────
 
@@ -225,7 +219,6 @@ class RobotVisualizer:
         # 메시지 조립: 공급자(하드웨어 종류), 측정값 유무, 링크 포즈, 관절값, 손가락, 제어 중 여부
         return {
             "type": "robot_state",
-            "source": "sim" if self._device == "sim" else "robot",
             "live": joints is not None,
             "links": links,
             "joints": {name: round(value, _STATE_DECIMALS) for name, value in (joints or {}).items()},
@@ -238,7 +231,7 @@ class RobotVisualizer:
         now = time.monotonic()
         elapsed = max(now - self._stats_t, 1e-6)
         logger.info(
-            f"로봇 상태 방송 {self._sent / elapsed:.1f} Hz, 하드웨어 {self._device or '없음'}, "
+            f"로봇 상태 방송 {self._sent / elapsed:.1f} Hz, "
             f"관절 측정값 {'수신' if self._had_joints else '없음(ready 표시)'}"
         )
         self._sent = 0

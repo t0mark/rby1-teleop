@@ -549,6 +549,37 @@
     <axis xyz="0 1 0" />
     <limit effort="1000" velocity="3.14" lower="-0.35" upper="1.57" />
   </joint>
+  <!-- 머리 RealSense D455: camera_link 원점 = 좌측 IR(depth) 광학 중심, 장착 포즈는 rby1_control config.CAMERA_MOUNT_* 보정값 -->
+  <link name="camera_link">
+    <inertial>
+      <mass value="0.389" />
+      <origin rpy="0 0 0" xyz="-0.00835 -0.0475 0.0" />
+      <inertia ixx="0.00052570" ixy="0.0" ixz="0.0" iyy="0.00004918" iyz="0.0" izz="0.00052036" />
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="package://rby1_description/meshes/d455/d455.glb" />
+      </geometry>
+    </visual>
+  </link>
+  <link name="camera_depth_optical_frame" />
+  <link name="camera_color_optical_frame" />
+  <joint name="camera_mount" type="fixed">
+    <parent link="link_head_2" />
+    <child link="camera_link" />
+    <origin rpy="-0.008073 0.027366 -0.039379" xyz="0.0176 0.0490 0.0849" />
+  </joint>
+  <joint name="camera_depth_optical_joint" type="fixed">
+    <parent link="camera_link" />
+    <child link="camera_depth_optical_frame" />
+    <origin rpy="-1.570796 0.0 -1.570796" xyz="0.0 0.0 0.0" />
+  </joint>
+  <!-- 컬러 카메라: 좌측 IR 기준 D455 공칭 위치 (y -59 mm) -->
+  <joint name="camera_color_optical_joint" type="fixed">
+    <parent link="camera_link" />
+    <child link="camera_color_optical_frame" />
+    <origin rpy="-1.570796 0.0 -1.570796" xyz="0.0 -0.059 0.0" />
+  </joint>
   <joint name="right_hand_mount" type="fixed">
     <parent link="ee_right" />
     <child link="right_hand_base" />

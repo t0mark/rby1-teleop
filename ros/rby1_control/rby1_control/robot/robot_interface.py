@@ -115,4 +115,4 @@ class HandBackend(ABC):
 
     @abstractmethod
     def status(self) -> dict:
-        """손별 상태 {left/right: {ready, frozen, errors, temperature}}를 반환한다."""
+        """손별 상태 {left/right: {ready, frozen, errors, temperature, forces}}를 반환한다."""

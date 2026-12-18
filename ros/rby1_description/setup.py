@@ -18,6 +18,7 @@ setup(
         ('share/' + package_name + '/urdf/inspire_hand/meshes/visual', glob('urdf/inspire_hand/meshes/visual/*')),
         ('share/' + package_name + '/meshes/rby1a', glob('meshes/rby1a/*.glb')),
         ('share/' + package_name + '/meshes/inspire_hand', glob('meshes/inspire_hand/*.glb')),
+        ('share/' + package_name + '/meshes/d455', glob('meshes/d455/*.glb')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,

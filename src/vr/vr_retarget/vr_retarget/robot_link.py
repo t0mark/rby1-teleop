@@ -194,7 +194,7 @@ class RobotLink:
         self._head_target_publisher.publish(message)
 
     def _publish_manual_fingers(self, sample: dict, stamp):
-        """수동 조작 샘플의 손가락 굽힘을 손 목표로 발행한다 (굽힘 입력이 없으면 생략). 반환값 없음."""
+        """샘플에 실린 손가락 굽힘(fake_vr_client 등)을 손 목표로 발행한다 (굽힘 입력이 없으면 생략). 반환값 없음."""
         fingers = {side: hand_fingers(sample, side) for side in interfaces.SIDES}
         fingers = {side: values for side, values in fingers.items() if values is not None}
         if fingers:

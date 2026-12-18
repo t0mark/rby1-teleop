@@ -1,7 +1,7 @@
 """공통 샘플 해석: 로봇 좌표계 업링크 샘플에서 손 포즈·추종 여부·손가락 굽힘·조작자 시점·명령을 꺼낸다.
 
 샘플 형식: {t, command, hands: {left/right: {pos[3], quat[x,y,z,w], follow, fingers[6](선택)} | None}, head, body}
-(vr의 RtcHub가 transforms.webxr_sample_to_robot로 변환한 사본, fingers는 데스크톱 수동 조작 샘플에만 실린다).
+(vr의 RtcHub가 transforms.webxr_sample_to_robot로 변환한 사본, fingers는 fake_vr_client 샘플에만 실린다).
 """
 
 import numpy as np

@@ -10,13 +10,15 @@
 //
 // 표시 모드
 // - "all": 전 링크 표시
-// - "body": 머리 링크·카메라만 숨김 (VR 로봇 시점)
+// - "body": 머리 링크·카메라·팔·손 숨김 (VR 로봇 시점, 몸통·베이스만 표시)
 // - "none": 메시 숨김 (링크 변환과 머리 카메라 앵커는 그대로 갱신)
 
 // 로봇 base 위치 (씬 원점, 로봇 기준 표시물 공통)
 export const ROBOT_OFFSET = { x: 0, y: 0, z: 0 };
-// 머리 링크 이름 접두사 ("body" 표시 모드에서 숨기는 대상)
-const HEAD_LINK_PREFIX = "link_head_";
+// "body" 표시 모드에서 숨기는 링크 이름 접두사: 머리, 팔, 손목 FT 센서, 그리퍼, Inspire 손
+const BODY_MODE_HIDDEN_LINK_PREFIXES = [
+    "link_head_", "link_right_arm_", "link_left_arm_", "FT_sensor_", "ee_", "right_", "left_",
+];
 // GLB 정점 기저 보정 쿼터니언 (x, y, z, w)
 const MESH_BASIS_FIX_QUAT = [-0.5, 0.5, 0.5, 0.5];
 
@@ -148,14 +150,15 @@ export class RobotView {
     }
 
     /**
-     * 표시 모드를 전환한다. mode: "all"(전체), "body"(머리 링크·카메라 제외), "none"(숨김). 반환값 없음.
+     * 표시 모드를 전환한다. mode: "all"(전체), "body"(머리·카메라·팔·손 제외), "none"(숨김). 반환값 없음.
      * 메시 노드만 끄고 링크 변환 노드·시점 앵커는 유지한다.
      */
     setVisibleParts(mode) {
         this._mode = mode;
         for (const [name, node] of this._meshNodes) {
-            const isHead = name === "camera" || name.startsWith(HEAD_LINK_PREFIX);
-            node.setEnabled(mode === "all" || (mode === "body" && !isHead));
+            const isBodyModeHidden = name === "camera"
+                || BODY_MODE_HIDDEN_LINK_PREFIXES.some((prefix) => name.startsWith(prefix));
+            node.setEnabled(mode === "all" || (mode === "body" && !isBodyModeHidden));
         }
     }
 

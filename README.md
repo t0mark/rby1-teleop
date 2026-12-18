@@ -22,6 +22,7 @@ interface/
 ├── ros/                          # 공통 ROS 패키지
 │   ├── rby1_control/             # 제어기와 하드웨어 인터페이스
 │   ├── rby1_teleop_msgs/         # 메시지·서비스
+│   ├── rby1_interfaces/          # 로봇 드라이버 메시지 (robot 브랜치 복사본: RobotStatus, HandStatus, Tactile)
 │   └── rby1_description/         # 로봇 모델·RH56E2 URDF·시각화
 ├── src/
 │   ├── retarget/
@@ -169,7 +170,7 @@ sudo scripts/setup_robot_lan.sh
 
 `run_*.sh`는 컨테이너를 띄우고 ROS 패키지 빌드를 기다린 뒤 (`--dev`면 시뮬) → control → 입력 노드 순으로 실행합니다. vision 스크립트는 pose 노드 준비가 끝나면 `/robot/start`를 호출합니다. 실행 중 `s` 키로 `/robot/start`, `x` 키로 `/robot/stop`(제어 해제, 노드 유지), `--dev`면 `r` 키로 `/sim/reset_scene`(블록 초기화)을 호출합니다. Ctrl+C나 창 닫기로 `/robot/stop` 호출 후 노드를 종료합니다(컨테이너는 유지). 실행 로그는 `logs/<날짜_시간>/`에 노드별로 저장됩니다.
 
-`run_vr.sh`는 `certs/server.crt`가 없으면 자체 서명 인증서를 만듭니다. 데스크톱 브라우저로 접속하면 로봇·조작자 아바타를 관찰할 수 있고, 시뮬 연결(`--dev`)일 때만 수동 조작 패널이 나타납니다.
+`run_vr.sh`는 `certs/server.crt`가 없으면 자체 서명 인증서를 만듭니다. 데스크톱 브라우저로 접속하면 로봇·조작자 아바타를 관찰할 수 있습니다.
 
 컨테이너까지 내리려면:
 
@@ -214,7 +215,7 @@ docker compose -f docker/compose.yml down
 | 입력 → control | `/robot/start`, `/robot/stop`, `/robot/ready`, `/robot/home` | `std_srvs/Trigger` | 제어 시작·해제, ready 자세 복귀, 복귀 후 해제 |
 | control → 입력 | `/robot/control_state` | `std_msgs/String` (JSON, 마지막 값 유지) | `{mode: idle·returning·following, sync_epoch, arm_modes, disarm_reason}` |
 | control → 입력 | `/robot/joint_states`, `/robot/joint_commands` | `sensor_msgs/JointState` | 관절 측정값·명령값 [rad] |
-| control → 입력 | `/robot/status`, `/robot/armed`, `/robot/geometry` | `std_msgs/String` 등 | 하드웨어 상태(`device: rby1·sim` 포함), 제어 여부, 링크 구성 |
+| control → 입력 | `/robot/status`, `/robot/armed`, `/robot/geometry` | `std_msgs/String` 등 | 하드웨어 상태, 제어 여부, 링크 구성 |
 
 ### 하드웨어 인터페이스 (control ↔ robot | sim)
 
@@ -224,12 +225,16 @@ docker compose -f docker/compose.yml down
 | control → hw | `/rby1/cmd_vel` | `geometry_msgs/Twist` | 전후진 속도 linear.x [m/s] |
 | control → hw | `/rby1/joint_command` | `sensor_msgs/JointState` | 몸 관절 목표 (position = 목표 [rad], velocity = 속도 상한) |
 | hw → control | `/rby1/joint_states` | `sensor_msgs/JointState` | 몸 관절 측정값 |
-| hw → control | `/rby1/status` | `std_msgs/String` (JSON) | 연결·스트림 상태, `device` |
+| hw → control | `/rby1/status` | `rby1_interfaces/RobotStatus` (마지막 값 유지) | 연결·스트림·전원·비상정지·Control Manager 상태 |
+| hw → control | `/rby1/battery_state` | `sensor_msgs/BatteryState` | 배터리 전압·잔량 |
 | hw → control | `/rby1/{left,right}/ft_sensor` | `geometry_msgs/WrenchStamped` | 손목 힘·토크 센서 |
 | control → hw | `/rby1/prepare_control`, `start_stream`, `stop_stream` | `std_srvs/Trigger` | 전원·서보 준비, 명령 스트림 열기·닫기 |
-| control ↔ hw | `/rby1/hand/command`, `/rby1/hand/joint_states`, `/rby1/hand/status` | `sensor_msgs/JointState`, `std_msgs/String` | Inspire 손 굽힘 0(펼침)~1(굽힘) |
+| control ↔ hw | `/rby1/hand/command`, `/rby1/hand/joint_states` | `sensor_msgs/JointState` | Inspire 손 구동 관절 각도 [rad]: `{side}_{little,ring,middle,index}_1_joint`, `{side}_thumb_2_joint`(엄지 굽힘), `{side}_thumb_1_joint`(엄지 회전) |
+| hw → control | `/rby1/hand/status` | `rby1_interfaces/HandStatus` (마지막 값 유지) | 손별 준비·응답 정지·오류·온도·구동기 힘 [N] |
 
-손가락 값 단위: `/robot/hand_target`은 Inspire 각도 0~1000(1000 = 펼침)이고, control이 `굽힘 = 1 − 값/1000`으로 바꿔 `/rby1/hand/*` 토픽에서는 굽힘 0~1로 씁니다.
+손가락 값 단위: `/robot/hand_target`은 Inspire 각도 0~1000(1000 = 펼침)이고, control 내부는 `굽힘 = 1 − 값/1000`(0~1)입니다. `/rby1/hand/*` 토픽은 `관절 각도 = 굽힘 × 상한`(손가락 1.4381, thumb_2 0.5864, thumb_1 1.1641 rad)으로 바꿔 씁니다 (robot 브랜치 `inspire_driver`와 같음).
+
+`rby1_interfaces`(`ros/rby1_interfaces`)는 robot 브랜치의 메시지 패키지를 복사한 것입니다. robot 브랜치에서 메시지가 바뀌면 같이 맞춥니다.
 
 ### 시각화 (camera)
 
@@ -251,3 +256,21 @@ docker compose -f docker/compose.yml down
 제어 프로세스 최초 시작 전 앞바퀴 전단과 상판 가까운 끝의 수평 간격을 55 cm로 맞춘다. 최초 제어 준비 시 바퀴 각도를 원점으로 저장한다. 추종 시 25 cm 전진하고 ready·home 복귀 중에는 원점으로 후진한다. stop은 현재 위치에서 정지하고 같은 프로세스 안에서 원점을 보존한다. 제어 프로세스를 재시작하면 원점이 초기화된다. 테이블 직접 측정이나 미끄럼 보정은 없다.
 
 `robot/base_motion.py`에서 최대 속도 0.08 m/s, 거리 허용 오차 1 mm를 설정한다. 토르소는 ready로 보간한 뒤 고정한다.
+
+### 포즈 평가용 녹화
+
+camera·pose 컨테이너의 빌드가 끝난 상태에서 interface 디렉터리에서 실행한다.
+
+```bash
+./scripts/record_pose.sh --list
+./scripts/record_pose.sh --hand right
+./scripts/record_pose.sh --hand left --cases fine_5mm pinch_index
+```
+
+기본 실행은 도메인 42에서 카메라와 추정 노드만 시작한다. 기존 노드에 연결할 때는 `ROS_DOMAIN_ID=1 ./scripts/record_pose.sh --existing`처럼 실제 도메인을 지정한다. 기존 제어기는 중지하지 않는다. --hand는 동작 안내와 기록용이며 영상과 포즈에는 양손이 모두 포함된다.
+
+Enter 후 3초 뒤 녹화한다. 총 195초, RGB 640×480 60Hz 기준 약 11GB이므로 13GB 이상 여유를 권장한다. logs/pose/세션별 폴더에 구간마다 MCAP과 JSON을 저장한다. 세 토픽 순서는 영상, 전신, 손이다. matched_frames는 세 토픽의 동일한 원본 시각 수, matched_nonempty는 그중 전신과 손 각각 검출이 있는 프레임 수다. 수신 시각 대신 header.stamp로 비교한다.
+
+미세 이동은 눈금자를 고정하고 같은 손목 기준점을 사용한다. 5·10mm는 지시 거리이며 실측 정답이 아니다. 손가락 접촉 및 파지 성공은 원본 영상을 기준으로 별도 판독한다. 물체 크기와 카메라 위치를 반복 실험에서 유지한다.
+
+기본 미리보기 창은 camera 컨테이너에서 별도 프로세스로 실행한다. READY에서 터미널 Enter를 누르면 3초 뒤 REC로 바뀐다. IMG, BODY, HAND는 기록한 메시지 수이고 아래 Bodies, Hands는 검출 개수다. --는 최근 결과가 없음을 나타낸다. 창 없이 실행할 때는 --no-preview를 추가한다. 미리보기 영상은 저장하지 않는다.

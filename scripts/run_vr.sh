@@ -34,6 +34,8 @@ COMPOSE_FILE="${ROOT_DIR}/docker/compose.yml"
 SIM_COMPOSE_FILE="${SIM_COMPOSE_FILE:-${ROOT_DIR}/../sim/docker/compose.yml}"
 LOG_DIR="${ROOT_DIR}/logs/$(date +%Y%m%d_%H%M%S)"
 CERT_FILE="${ROOT_DIR}/certs/server.crt"
+# 컨테이너 안 워크스페이스 루트 (ROOT_DIR 마운트 위치)
+CONTAINER_WORKSPACE_DIR=/workspace
 
 # 대기 시간 [s]
 BUILD_TIMEOUT_SEC=120
@@ -126,11 +128,11 @@ wait_for_log() {
     log "${node_name} 준비 완료 (${waited_sec}초)"
 }
 
-# conda 이미지(control·vr·glove) 노드 백그라운드 실행 (로그는 호스트 파일)
+# conda 이미지(control·vr·glove) 노드 백그라운드 실행 (작업 폴더는 certs/ 기준인 워크스페이스 루트, 로그는 호스트 파일)
 start_conda_node() {
     local node_name=$1 container_name=$2 package_name=$3 executable_name=$4
     wait_for_build "${container_name}"
-    nohup docker exec -e PYTHONUNBUFFERED=1 -e ROS_DOMAIN_ID="${RUN_ROS_DOMAIN_ID}" "${container_name}" \
+    nohup docker exec -w "${CONTAINER_WORKSPACE_DIR}" -e PYTHONUNBUFFERED=1 -e ROS_DOMAIN_ID="${RUN_ROS_DOMAIN_ID}" "${container_name}" \
         /ros_entrypoint.sh ros2 run "${package_name}" "${executable_name}" > "${LOG_DIR}/${node_name}.log" 2>&1 &
     log "${node_name}: 실행 (${container_name}, 로그 ${LOG_DIR}/${node_name}.log)"
 }
@@ -236,7 +238,7 @@ wait_for_log control "${LOG_DIR}/control.log" "${CONTROL_READY_PATTERN}" "${NODE
 # HTTPS 인증서가 없으면 생성 (WebXR secure context)
 if [[ ! -f "${CERT_FILE}" ]]; then
     log "HTTPS 인증서 생성 (${CERT_FILE})"
-    docker exec "${VR_CONTAINER}" /ros_entrypoint.sh ros2 run vr_retarget make_https_cert
+    docker exec -w "${CONTAINER_WORKSPACE_DIR}" "${VR_CONTAINER}" /ros_entrypoint.sh ros2 run vr_retarget make_https_cert
 fi
 
 # vr·글러브 노드 실행

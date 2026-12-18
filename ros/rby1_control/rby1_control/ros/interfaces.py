@@ -1,11 +1,13 @@
 """노드 간 ROS 2 인터페이스: 토픽·서비스 이름, QoS, 메시지 변환 함수를 한곳에 모은다.
 
-손가락 값 단위는 /rby1/hand/* 토픽이 굽힘 0(펼침)-1(굽힘), /robot/hand_target이 Inspire 각도 0-1000(1000 = 펼침)이다.
+내부 손가락 값은 굽힘 0(펼침)-1(굽힘)이고, /robot/hand_target은 Inspire 각도 0-1000(1000 = 펼침),
+하드웨어 손 토픽(/rby1/hand/command·joint_states)은 URDF 구동 관절 각도 [rad] (= 굽힘 × 관절 상한)이다.
 """
 
 from geometry_msgs.msg import Point, Pose, PoseStamped, Quaternion, Vector3, WrenchStamped
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import JointState
+from sensor_msgs.msg import BatteryState, JointState
+from rby1_interfaces.msg import HandStatus, RobotStatus
 from rby1_teleop_msgs.msg import OperatorPose
 
 from rby1_control.utils.inputs import FINGER_COUNT, hand_fingers, hand_follow, hand_pose, head_pose
@@ -65,17 +67,19 @@ TOPIC_CAMERA_INFO = "/rby1/camera/color/camera_info"
 TOPIC_HW_CMD_VEL = "/rby1/cmd_vel"
 TOPIC_HW_JOINT_COMMAND = "/rby1/joint_command"
 TOPIC_HW_JOINT_STATES = "/rby1/joint_states"
+# 하드웨어 상태 (rby1_interfaces/RobotStatus)·배터리 (sensor_msgs/BatteryState)
 TOPIC_HW_STATUS = "/rby1/status"
+TOPIC_HW_BATTERY_STATE = "/rby1/battery_state"
 TOPIC_HW_FT_SENSOR = {side: f"/rby1/{side}/ft_sensor" for side in ("left", "right")}
 # 하드웨어 제어 준비·명령 스트림 열기·닫기 서비스 (std_srvs/Trigger)
 SRV_HW_PREPARE_CONTROL = "/rby1/prepare_control"
 SRV_HW_START_STREAM = "/rby1/start_stream"
 SRV_HW_STOP_STREAM = "/rby1/stop_stream"
 
-# 손 토픽 (control ↔ 손 드라이버·시뮬)
+# 손 토픽 (control ↔ 손 드라이버·시뮬): URDF 구동 관절 목표·측정 [rad]
 TOPIC_HAND_COMMAND = "/rby1/hand/command"
 TOPIC_HAND_JOINT_STATES = "/rby1/hand/joint_states"
-# 손 상태 (hand → 외부, JSON): 손별 준비·응답 정지·에러·온도
+# 손 상태 (hand → 외부, rby1_interfaces/HandStatus): 손별 준비·응답 정지·에러·온도·구동기 힘
 TOPIC_HAND_STATUS = "/rby1/hand/status"
 
 # 연속 스트림 QoS: 최신 값 1개만 유지
@@ -106,6 +110,21 @@ QUEUED_QOS = QoSProfile(
 SIDES = ("left", "right")
 FINGER_NAMES = ("little", "ring", "middle", "index", "thumb_bend", "thumb_rotate")
 
+# 하드웨어 손 구동 관절 이름 접미사와 관절 상한 [rad] (FINGER_NAMES 순서, robot 브랜치 inspire_driver config.HAND_JOINTS와 같음)
+HW_HAND_JOINTS = (
+    ("little_1_joint", 1.4381),
+    ("ring_1_joint", 1.4381),
+    ("middle_1_joint", 1.4381),
+    ("index_1_joint", 1.4381),
+    ("thumb_2_joint", 0.5864),
+    ("thumb_1_joint", 1.1641),
+)
+HW_HAND_JOINT_NAMES = {side: [f"{side}_{suffix}" for suffix, _ in HW_HAND_JOINTS] for side in SIDES}
+HW_HAND_JOINT_UPPER_RAD = [upper for _, upper in HW_HAND_JOINTS]
+
+# 구동기 힘 단위 변환 (N → g)
+NEWTON_TO_GRAM = 1.0 / 9.80665e-3
+
 
 def fingers_to_joint_state(fingers: dict[str, list[float]], stamp, forces: dict[str, list[float]] | None = None) -> JointState:
     """손가락 굽힘 {left/right: [6]}를 JointState로 변환해 반환한다 (없는 손은 싣지 않는다).
@@ -126,6 +145,69 @@ def fingers_to_joint_state(fingers: dict[str, list[float]], stamp, forces: dict[
             side_forces = forces.get(side) or [0.0] * FINGER_COUNT
             message.effort.extend(float(value) for value in side_forces)
     return message
+
+
+def fingers_to_hw_hand_command(fingers: dict[str, list[float]], stamp) -> JointState:
+    """손가락 굽힘 {left/right: [6] 0-1}를 하드웨어 손 목표 JointState(URDF 구동 관절 rad)로 변환해 반환한다."""
+    message = JointState()
+    message.header.stamp = stamp
+
+    # 손별 URDF 관절 이름과 각도 (굽힘 × 상한) 추가
+    for side in SIDES:
+        values = fingers.get(side)
+        if values is None or len(values) != FINGER_COUNT:
+            continue
+        message.name.extend(HW_HAND_JOINT_NAMES[side])
+        message.position.extend(float(value) * upper for value, upper in zip(values, HW_HAND_JOINT_UPPER_RAD))
+    return message
+
+
+def hw_hand_state_to_fingers(message: JointState) -> dict[str, list[float]]:
+    """하드웨어 손 JointState(URDF 구동 관절 rad)에서 손가락 굽힘 {left/right: [6] 0-1}를 꺼내 반환한다 (6개가 모두 있는 손만)."""
+    values_by_name = dict(zip(message.name, message.position))
+
+    # 손별로 관절 6개가 모두 있으면 각도 / 상한으로 굽힘 계산
+    fingers = {}
+    for side in SIDES:
+        names = HW_HAND_JOINT_NAMES[side]
+        if all(name in values_by_name for name in names):
+            fingers[side] = [
+                min(max(float(values_by_name[name]) / upper, 0.0), 1.0)
+                for name, upper in zip(names, HW_HAND_JOINT_UPPER_RAD)
+            ]
+    return fingers
+
+
+def robot_status_to_dict(message: RobotStatus) -> dict:
+    """하드웨어 상태 메시지를 {connected, streaming, mobility_streaming, power, emo_pressed, ready, control_manager}로 변환해 반환한다."""
+    return {
+        "connected": message.connected,
+        "streaming": message.streaming,
+        "mobility_streaming": message.mobility_streaming,
+        "power": message.power,
+        "emo_pressed": message.emo_pressed,
+        "ready": message.ready,
+        "control_manager": message.control_manager,
+    }
+
+
+def battery_state_to_dict(message: BatteryState) -> dict:
+    """배터리 상태 메시지를 {voltage [V], level_percent [%]}로 변환해 반환한다."""
+    return {"voltage": float(message.voltage), "level_percent": float(message.percentage) * 100.0}
+
+
+def hand_status_to_dict(message: HandStatus) -> dict[str, dict]:
+    """손 상태 메시지를 {left/right: {ready, frozen, errors, temperature, forces}}로 변환해 반환한다 (forces는 g)."""
+    return {
+        hand.side: {
+            "ready": hand.ready,
+            "frozen": hand.frozen,
+            "errors": list(hand.error) or None,
+            "temperature": list(hand.temperature) or None,
+            "forces": [float(value) * NEWTON_TO_GRAM for value in hand.actuator_force] or None,
+        }
+        for hand in message.hands
+    }
 
 
 def stamp_to_sec(stamp) -> float:

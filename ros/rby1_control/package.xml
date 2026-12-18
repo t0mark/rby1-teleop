@@ -13,6 +13,7 @@
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>rby1_teleop_msgs</exec_depend>
+  <exec_depend>rby1_interfaces</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
 
   <export>

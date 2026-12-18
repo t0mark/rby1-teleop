@@ -6,22 +6,22 @@
     start_stream()    → /rby1/start_stream 서비스
     send_targets()    → /rby1/joint_command 발행 (position = 목표 rad, velocity = 관절별 속도 상한 rad/s)
     stop_stream()     → /rby1/stop_stream 서비스
-    측정값            ← /rby1/joint_states, /rby1/{left,right}/ft_sensor, /rby1/status(JSON)
+    측정값            ← /rby1/joint_states, /rby1/{left,right}/ft_sensor, /rby1/status(RobotStatus), /rby1/battery_state
 
 측정값은 ROS 실행기 스레드의 구독 콜백과 공유하므로 락으로 보호한다.
 서비스 호출은 블로킹이며, ROS 실행기 스레드가 돌고 있어야 응답을 받는다 (RosNodeRunner.start 이후 호출).
 """
 
 import functools
-import json
 import logging
 import threading
 import time
 
 from geometry_msgs.msg import Twist, WrenchStamped
-from sensor_msgs.msg import JointState
-from std_msgs.msg import String
+from sensor_msgs.msg import BatteryState, JointState
 from std_srvs.srv import Trigger
+
+from rby1_interfaces.msg import RobotStatus
 
 from rby1_control.robot.robot_interface import HandBackend, RobotBackend
 from rby1_control.ros import interfaces
@@ -58,6 +58,7 @@ class RosRobotBackend(RobotBackend):
         self._torques: dict[str, float] = {}
         self._ft_sensors: dict[str, tuple[list[float], list[float]]] = {}
         self._hardware_status: dict = {}
+        self._battery: dict | None = None
         self._status_time = 0.0
         self._state_rx_mono = 0.0
         self._state_stale_logged = False
@@ -100,7 +101,10 @@ class RosRobotBackend(RobotBackend):
                 JointState, interfaces.TOPIC_HW_JOINT_STATES, self._on_joint_states, interfaces.STREAM_QOS,
             ),
             self._node.create_subscription(
-                String, interfaces.TOPIC_HW_STATUS, self._on_status, interfaces.LATCHED_QOS,
+                RobotStatus, interfaces.TOPIC_HW_STATUS, self._on_status, interfaces.LATCHED_QOS,
+            ),
+            self._node.create_subscription(
+                BatteryState, interfaces.TOPIC_HW_BATTERY_STATE, self._on_battery_state, interfaces.STREAM_QOS,
             ),
         ]
         for side in interfaces.SIDES:
@@ -181,6 +185,7 @@ class RosRobotBackend(RobotBackend):
         """하드웨어 상태 {connected, streaming, power, emo_pressed, ready, control_manager, battery}를 반환한다."""
         with self._lock:
             hardware_status = dict(self._hardware_status)
+            hardware_status["battery"] = self._battery
             hardware_status["motion_ready"] = (
                 time.monotonic() - self._status_time < 0.5 and self._streaming
                 and all(hardware_status.get(k) for k in ("connected", "streaming", "ready"))
@@ -289,9 +294,15 @@ class RosRobotBackend(RobotBackend):
         with self._lock:
             self._ft_sensors[side] = (force, torque)
 
-    def _on_status(self, message: String):
-        """하드웨어 상태(JSON) 수신 콜백: 상태를 보관하고, 하드웨어가 스트림을 닫았으면 스트림 상태를 내린다. 반환값 없음."""
-        hardware_status = json.loads(message.data)
+    def _on_battery_state(self, message: BatteryState):
+        """배터리 상태 수신 콜백: {voltage, level_percent}를 보관한다. 반환값 없음."""
+        battery = interfaces.battery_state_to_dict(message)
+        with self._lock:
+            self._battery = battery
+
+    def _on_status(self, message: RobotStatus):
+        """하드웨어 상태 수신 콜백: 상태를 보관하고, 하드웨어가 스트림을 닫았으면 스트림 상태를 내린다. 반환값 없음."""
+        hardware_status = interfaces.robot_status_to_dict(message)
         with self._lock:
             self._hardware_status = hardware_status
             self._status_time = time.monotonic()
