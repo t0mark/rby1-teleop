@@ -28,6 +28,7 @@
     <mesh name="rby1a_PAN_TILT_1" content_type="model/stl" file="rby1a_PAN_TILT_1.stl" />
     <mesh name="rby1a_PAN_TILT_2" content_type="model/stl" file="rby1a_PAN_TILT_2.stl" />
     <mesh name="rby1a_PAN_TILT_3" content_type="model/stl" file="rby1a_PAN_TILT_3.stl" />
+    <mesh name="d455_d455" content_type="model/stl" file="d455_d455.stl" />
     <mesh name="inspire_hand_right_hand_base" content_type="model/stl" file="inspire_hand_right_hand_base.stl" />
     <mesh name="inspire_hand_right_index_proximal" content_type="model/stl" file="inspire_hand_right_index_proximal.stl" />
     <mesh name="inspire_hand_right_index_distal" content_type="model/stl" file="inspire_hand_right_index_distal.stl" />
@@ -197,6 +198,14 @@
                         <inertial pos="-0.00081966 0.00099024 0.022837" quat="0.797736 0.60274 0.0137914 -0.0114992" mass="0.0358537" diaginertia="2.04697e-05 1.31161e-05 1.02242e-05" />
                         <joint name="head_1" range="-0.35 1.57" actuatorfrcrange="-1000 1000" axis="0 1 0" />
                         <geom quat="1 0 0 0" type="mesh" contype="2" conaffinity="1" group="1" density="0" mesh="rby1a_PAN_TILT_3" rgba="0.700 0.700 0.700 1.000" />
+                        <body name="camera_link" pos="0.0176 0.049 0.0849" quat="0.999706 -0.00376595 0.0137593 -0.019631" gravcomp="1">
+                          <inertial pos="-0.00835 -0.0475 0" quat="0.707107 0.707107 0 0" mass="0.389" diaginertia="0.0005257 0.00052036 4.918e-05" />
+                          <geom quat="1 0 0 0" type="mesh" contype="2" conaffinity="1" group="1" density="0" mesh="d455_d455" rgba="0.700 0.700 0.700 1.000" />
+                          <body name="camera_depth_optical_frame" quat="0.5 -0.5 0.5 -0.5" gravcomp="1" />
+                          <body name="camera_color_optical_frame" pos="0 -0.059 0" quat="0.5 -0.5 0.5 -0.5" gravcomp="1">
+                            <camera name="head_camera" quat="0 1 0 0" fovy="63.9" />
+                          </body>
+                        </body>
                       </body>
                     </body>
                   </body>

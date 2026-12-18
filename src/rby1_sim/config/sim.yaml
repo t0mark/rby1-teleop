@@ -21,4 +21,12 @@ sim_node:
 
     log_interval: 5.0
 
+    # 머리 카메라 (MJCF head_camera): 영상 발행 여부, 해상도, 주기 [Hz], JPEG 품질 (실제 로봇 d455_camera 와 동일)
+    camera_enabled: true
+    camera_name: head_camera
+    camera_width: 640
+    camera_height: 480
+    camera_rate: 30.0
+    camera_jpeg_quality: 80
+
     initial_base_position: -0.40

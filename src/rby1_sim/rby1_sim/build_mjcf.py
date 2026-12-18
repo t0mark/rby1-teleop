@@ -3,7 +3,7 @@
   1. GLB 메시 → STL (MuJoCo 가 읽는 형식), 메시별 대표 색 추출
   2. 관성 없는 링크(Inspire 손)에 메시 볼록 껍질 부피·밀도로 구한 관성 추가
   3. URDF 에 MuJoCo 컴파일 옵션을 넣어 불러온 뒤 MJCF 로 저장
-  4. 저장한 MJCF 후처리: 메시 색, 충돌 그룹(로봇끼리 충돌 안 함), 중력 보상, 바닥 위 높이, 손목 힘 센서 site
+  4. 저장한 MJCF 후처리: 메시 색, 충돌 그룹(로봇끼리 충돌 안 함), 중력 보상, 바닥 위 높이, 손목 힘 센서 site, 머리 카메라
 사용법 (sim 컨테이너):
   ros2 run rby1_sim build_mjcf --urdf <rby1_inspire.urdf> --package-root <rby1_description 폴더> --output-dir <mjcf 폴더>
 """
@@ -30,6 +30,13 @@ ROBOT_CONAFFINITY = 1
 
 # 손목 힘 센서 링크 → site 이름
 FT_SENSOR_SITES = {'FT_sensor_R': 'right_ft_site', 'FT_sensor_L': 'left_ft_site'}
+
+# 머리 D455 컬러 카메라: 장착 링크, MuJoCo 카메라 이름, 세로 화각 [deg] (640x480 fy 384.8 px)
+# 광학 프레임(z 전방, y 아래) → MuJoCo 카메라(-z 전방, y 위): x 축 180° 회전
+HEAD_CAMERA_BODY = 'camera_color_optical_frame'
+HEAD_CAMERA_NAME = 'head_camera'
+HEAD_CAMERA_FOVY_DEG = 63.9
+HEAD_CAMERA_QUAT = '0 1 0 0'
 
 # 베이스 앞뒤 이동 관절 (테이블에서 물러나기·다가가기용, 범위 [m])
 BASE_JOINT_NAME = 'base_x'
@@ -152,7 +159,7 @@ def compute_floor_offset(robot_model):
 
 
 def postprocess_robot_mjcf(mjcf_path, mesh_colors, floor_offset):
-    """저장한 로봇 MJCF 에 메시 색·충돌 그룹·중력 보상·바닥 높이·힘 센서 site 를 넣는다."""
+    """저장한 로봇 MJCF 에 메시 색·충돌 그룹·중력 보상·바닥 높이·힘 센서 site·머리 카메라를 넣는다."""
     mjcf_tree = ET.parse(mjcf_path)
     mjcf_root = mjcf_tree.getroot()
 
@@ -174,6 +181,11 @@ def postprocess_robot_mjcf(mjcf_path, mesh_colors, floor_offset):
         site_name = FT_SENSOR_SITES.get(body.get('name'))
         if site_name:
             ET.SubElement(body, 'site', {'name': site_name, 'size': '0.005'})
+
+    # 머리 카메라
+    camera_body = worldbody.find(f".//body[@name='{HEAD_CAMERA_BODY}']")
+    ET.SubElement(camera_body, 'camera', {
+        'name': HEAD_CAMERA_NAME, 'quat': HEAD_CAMERA_QUAT, 'fovy': f'{HEAD_CAMERA_FOVY_DEG}'})
 
     # 최상위 몸체를 바닥 위로 올림
     root_bodies = worldbody.findall('body')
@@ -226,7 +238,7 @@ def main():
     os.remove(converted_urdf_path)
     logger.info(f'MJCF 저장: {mjcf_path} (몸체 {robot_model.nbody}, 관절 {robot_model.njnt}, geom {robot_model.ngeom})')
 
-    # 후처리: 바닥 높이, 색, 충돌 그룹, 중력 보상, 힘 센서 site
+    # 후처리: 바닥 높이, 색, 충돌 그룹, 중력 보상, 힘 센서 site, 머리 카메라
     floor_offset = compute_floor_offset(robot_model)
     postprocess_robot_mjcf(mjcf_path, mesh_colors, floor_offset)
     logger.info(f'후처리 완료: 바닥 위로 {-floor_offset:.3f} m, 메시 {len(mesh_colors)}개')

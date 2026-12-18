@@ -48,15 +48,20 @@ docker exec -it airlab_hw_sim bash -c "source /root/ros_ws/install/setup.bash &&
 | `/rby1/joint_command` | JointState | 입력 | 몸 관절 위치 목표 [rad] (스트림 열린 동안만 적용) |
 | `/rby1/joint_states` | JointState | 출력 | 몸 22관절 및 바퀴 2축 위치·속도·토크 (100 Hz) |
 | `/rby1/{left,right}/ft_sensor` | WrenchStamped | 출력 | 손목 힘·토크 센서 |
-| `/rby1/status` | String(JSON) | 출력 | 하드웨어 종류(`device: sim`)·연결·전원·스트림 상태 (latched) |
+| `/rby1/status` | rby1_interfaces/RobotStatus | 출력 | 연결·전원·스트림·Control Manager 상태 (latched, 10 Hz) |
+| `/rby1/battery_state` | BatteryState | 출력 | 배터리 48 V·100% 고정 (10 Hz) |
 | `/rby1/prepare_control` | Trigger | 서비스 | 전원·서보·제어 관리자 준비 |
 | `/rby1/start_stream` | Trigger | 서비스 | 현재 자세 유지 후 명령 스트림 열기 (준비 후에만) |
 | `/rby1/stop_stream` | Trigger | 서비스 | 스트림 닫기 (현재 자세 유지) |
-| `/rby1/hand/command` | JointState | 입력 | 손가락 굽힘 0(폄)~1(굽힘), 이름 `{left,right}_{little,ring,middle,index,thumb_bend,thumb_rotate}` |
-| `/rby1/hand/joint_states` | JointState | 출력 | 손가락 굽힘, effort = 손가락 힘 [g] (30 Hz) |
-| `/rby1/hand/status` | String(JSON) | 출력 | `{device: sim, hands: {...}}` |
+| `/rby1/hand/command` | JointState | 입력 | 손 구동 관절 목표 [rad], 이름 `{side}_{little,ring,middle,index}_1_joint`, `{side}_thumb_2_joint`(엄지 굽힘), `{side}_thumb_1_joint`(엄지 회전) |
+| `/rby1/hand/joint_states` | JointState | 출력 | 손 구동 관절 측정 [rad] (position만, 30 Hz) |
+| `/rby1/hand/status` | rby1_interfaces/HandStatus | 출력 | 손별 준비·오류·구동기 힘 [N] (latched, 10 Hz) |
+| `/rby1/camera/color/image_raw/compressed` | CompressedImage | 출력 | 머리 D455 컬러 영상 렌더링 (JPEG, 640x480, 30 Hz, `camera_color_optical_frame`) |
+| `/rby1/camera/color/camera_info` | CameraInfo | 출력 | 머리 카메라 내부 파라미터 (latched, MJCF `head_camera` 화각 기준) |
 | `/sim/reset_scene` | Trigger | 서비스 | 블록 처음 위치로 되돌림 |
 | `/rby1/cmd_vel` | Twist | 입력 | linear.x 전후진 속도 [m/s], 0.5초 수신 중단 시 정지 |
+
+손 관절각은 굽힘(0 폄 ~ 1 굽힘) × 상한(손가락 1.4381, thumb_2 0.5864, thumb_1 1.1641 rad)으로 robot 브랜치 `inspire_driver`와 같다. 메시지 패키지 `src/rby1_interfaces`는 robot 브랜치 것을 복사한 것이다. 택타일(`/rby1/hand/{side}/tactile`)은 시뮬에서 발행하지 않는다.
 
 공통 제어기가 베이스를 대기 x = -0.40 m에서 추종 x = -0.15 m로 이동시킨다. 앞바퀴 전단은 베이스 기준 0.328 m, 상판 가까운 끝은 월드 x = 0.478 m다. 직진 슬라이드 이동량을 반경 0.10 m 바퀴의 각도로 환산해 발행한다. 토르소 6축은 초기 자세로 고정한다.
 
