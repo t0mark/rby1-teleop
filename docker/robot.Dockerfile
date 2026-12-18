@@ -1,5 +1,5 @@
 # 로봇 드라이버 이미지 (rby1_driver·inspire_driver·d455_camera)
-# 구성: RoboStack ROS 2 Jazzy(conda) + rby1-sdk(로봇 gRPC) + pymodbus(Inspire 손) + pyrealsense2(D455) + Pillow(JPEG 압축)
+# 구성: RoboStack ROS 2 Jazzy(conda, 메시지 패키지 빌드 도구 포함) + rby1-sdk(로봇 gRPC) + pymodbus(Inspire 손) + pyrealsense2(D455) + Pillow(JPEG 압축)
 #       드라이버 패키지는 compose가 src/를 마운트해 컨테이너 시작 시 빌드한다
 
 # 로봇 제어 API(rby1-sdk) 버전
@@ -21,6 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xj -C /opt bin/micromamba
 
 # ROS 2 Jazzy(RoboStack) 런타임·launch·ament_python 빌드 도구 설치
+# rosidl·ament_cmake·컴파일러: src/rby1_interfaces(전용 메시지) 빌드용
 RUN /opt/bin/micromamba create -y -p /opt/venv -c conda-forge -c robostack-jazzy \
     python=3.12 \
     pip \
@@ -32,6 +33,13 @@ RUN /opt/bin/micromamba create -y -p /opt/venv -c conda-forge -c robostack-jazzy
     ros-jazzy-geometry-msgs \
     ros-jazzy-launch-ros \
     ros-jazzy-ros2cli-common-extensions \
+    ros-jazzy-ament-cmake \
+    ros-jazzy-rosidl-default-generators \
+    ros-jazzy-rosidl-default-runtime \
+    compilers \
+    cmake \
+    make \
+    pkg-config \
     colcon-common-extensions \
     numpy \
     && /opt/bin/micromamba clean -a -y

@@ -8,6 +8,8 @@
 - 통신 외 처리 오류는 주기 제한 로그만 남긴다. ERROR는 비트 의미로, STATUS는 원시값 변화로 경고한다
 - 응답 정지 감지: 실측 각도·힘이 HAND_FROZEN_S 동안 그대로이고 목표와 HAND_FROZEN_MIN_GAP 이상 차이 나면
   그 손을 준비 해제하고, 측정값이 다시 변하면 준비 상태로 되돌린다
+- 택타일: 한 손 전체 읽기가 약 16 ms라 구동 루프(20 ms 주기)에 넣지 않고, 손마다 전용 접속·스레드가
+  config.HAND_TACTILE_RATE_HZ로 읽는다 (구동 루프와 독립적으로 접속·재접속)
 
 레지스터: 주소는 매뉴얼의 바이트 주소이고, 다중 읽기/쓰기는 바이트 2개를 묶은 워드(리틀 엔디언) 단위다.
 short 6개 그룹은 count=6, 바이트 그룹(ERROR·STATUS·TEMP)은 워드 하나에 손가락 2개(하위 바이트 = 앞 손가락)다.
@@ -39,6 +41,23 @@ BYTE_GROUP_WORDS = 9
 
 # ANGLE 레지스터 최대값 (1000 = 펼침)
 ANGLE_FULL_SCALE = 1000
+
+# 택타일 센서 (매뉴얼 2.6.20): 바이트 주소 3000-5123, 측정점 하나 = 레지스터 하나(16비트, 0-4095)
+REG_TACTILE = 3000
+TACTILE_POINT_COUNT = 1062
+# Modbus 요청 하나로 읽을 수 있는 최대 레지스터 수
+MAX_READ_REGISTERS = 125
+# 택타일 구역 (이름, 시작 바이트 주소, 행, 열). 손가락 구역은 행 우선(1행 1열, 1행 2열, …),
+# 손바닥은 열 우선·아래 행부터(8행 1열, 7행 1열, …, 1행 1열, 8행 2열, …)
+TACTILE_SECTIONS = (
+    ("little_tip", 3000, 3, 3), ("little_nail", 3018, 12, 8), ("little_pad", 3210, 10, 8),
+    ("ring_tip", 3370, 3, 3), ("ring_nail", 3388, 12, 8), ("ring_pad", 3580, 10, 8),
+    ("middle_tip", 3740, 3, 3), ("middle_nail", 3758, 12, 8), ("middle_pad", 3950, 10, 8),
+    ("index_tip", 4110, 3, 3), ("index_nail", 4128, 12, 8), ("index_pad", 4320, 10, 8),
+    ("thumb_tip", 4480, 3, 3), ("thumb_nail", 4498, 12, 8), ("thumb_middle", 4690, 3, 3),
+    ("thumb_pad", 4708, 12, 8),
+    ("palm", 4900, 8, 14),
+)
 
 # 손 이름
 SIDES = ("left", "right")
@@ -85,6 +104,9 @@ class InspireHand:
         self._reject_log_t = {side: 0.0 for side in SIDES}
         # 손 스레드 전용: 손별 마지막 STATUS 원시값 (변화 감지용)
         self._last_status: dict[str, list[int] | None] = {side: None for side in SIDES}
+        # 손별 최신 택타일 프레임(접속 전·끊김 시 None)과 프레임 번호(발행 측이 새 프레임인지 판단)
+        self._tactile: dict[str, list[int] | None] = {side: None for side in SIDES}
+        self._tactile_seq = {side: 0 for side in SIDES}
 
     @property
     def ready(self) -> bool:
@@ -94,17 +116,24 @@ class InspireHand:
     # ── 외부 인터페이스 ──────────────────────────────────────────────────────
 
     def start(self):
-        """손별 접속·구동 스레드를 시작한다 (접속 실패해도 스레드가 재시도한다). 반환값 없음."""
+        """손별 접속·구동 스레드와 택타일 스레드를 시작한다 (접속 실패해도 스레드가 재시도한다). 반환값 없음."""
         self._stop_event.clear()
 
-        # 살아 있는 스레드가 없는 손만 새로 시작
-        for side in self._addresses:
-            if side in self._threads and self._threads[side].is_alive():
+        # 손별 (스레드 이름, 본체): 구동 스레드, 택타일 스레드(주기가 0이면 없음)
+        workers = [(f"inspire-hand-{side}", self._run_side, side) for side in self._addresses]
+        if config.HAND_TACTILE_RATE_HZ > 0:
+            workers += [(f"inspire-tactile-{side}", self._run_tactile, side) for side in self._addresses]
+
+        # 살아 있는 스레드가 없는 것만 새로 시작
+        for name, target, side in workers:
+            if name in self._threads and self._threads[name].is_alive():
                 continue
-            thread = threading.Thread(target=self._run_side, args=(side,), name=f"inspire-hand-{side}", daemon=True)
-            self._threads[side] = thread
+            thread = threading.Thread(target=target, args=(side,), name=name, daemon=True)
+            self._threads[name] = thread
             thread.start()
-        logger.info(f"Inspire 손 시작: {self._addresses} ({1.0 / self._period:.0f} Hz)")
+        logger.info(
+            f"Inspire 손 시작: {self._addresses} ({1.0 / self._period:.0f} Hz, 택타일 {config.HAND_TACTILE_RATE_HZ:.0f} Hz)"
+        )
 
     def stop(self):
         """구동 스레드를 멈추고 접속을 닫는다 (정지 시 동작 명령은 보내지 않는다). 반환값 없음."""
@@ -167,6 +196,15 @@ class InspireHand:
                 if self._side_ready[side] and self._force[side] is not None
             }
         return snapshot or None
+
+    def tactile_frames(self) -> dict[str, tuple[int, list[int]]]:
+        """손별 최신 택타일 프레임 {left/right: (프레임 번호, [1062] 0-4095)}를 반환한다 (프레임이 없는 손은 빠진다)."""
+        with self._lock:
+            return {
+                side: (self._tactile_seq[side], self._tactile[side])
+                for side in self._addresses
+                if self._tactile[side] is not None
+            }
 
     def status(self) -> dict:
         """손별 상태 {left/right: {ready, frozen, errors, temperature}}를 반환한다 (에러·온도는 마지막으로 읽은 값)."""
@@ -333,6 +371,74 @@ class InspireHand:
             # 다음 주기까지 대기
             self._stop_event.wait(max(0.0, self._period - (time.monotonic() - cycle_start)))
 
+    def _run_tactile(self, side: str):
+        """한 손의 택타일 전용 접속 → 읽기 루프를 정지 요청까지 반복한다 (끊기면 백오프 후 재접속)."""
+        host, port = self._addresses[side]
+        reconnect_s = config.HAND_RECONNECT_S
+        while not self._stop_event.is_set():
+            # 구동 스레드와 별도의 Modbus TCP 접속: 실패하면 대기 시간을 늘려 가며 재시도
+            client = ModbusTcpClient(host, port=port, timeout=config.HAND_TIMEOUT_S, retries=1)
+            if not client.connect():
+                client.close()
+                logger.warning(f"손 {side}({host}:{port}) 택타일 접속 실패, {reconnect_s:.1f}초 후 재시도")
+                self._stop_event.wait(reconnect_s)
+                reconnect_s = min(reconnect_s * 2.0, config.HAND_RECONNECT_MAX_S)
+                continue
+            reconnect_s = config.HAND_RECONNECT_S
+            logger.info(f"손 {side} 택타일 접속 ({config.HAND_TACTILE_RATE_HZ:.0f} Hz)")
+
+            # 읽기 루프: 끊기거나 처리 오류가 나면 프레임을 비우고 재접속으로 돌아간다
+            try:
+                self._tactile_loop(side, client)
+            except Exception as e:
+                logger.error(f"손 {side}({host}:{port}) 택타일 읽기 중단, 재접속 시도: {e!r}",
+                             exc_info=not isinstance(e, HAND_COMM_ERRORS))
+                self._stop_event.wait(config.HAND_RECONNECT_S)
+            finally:
+                with self._lock:
+                    self._tactile[side] = None
+                client.close()
+
+        logger.info(f"손 {side} 택타일 스레드 종료")
+
+    def _tactile_loop(self, side: str, client):
+        """택타일 전체를 주기마다 읽어 보관한다 (정지 요청 시 반환, 통신 오류 시 예외)."""
+        period = 1.0 / config.HAND_TACTILE_RATE_HZ
+        # 통계: 읽은 프레임 수, 읽기 시간 합·최대(초), 통계 시작 시각
+        stats_t = time.monotonic()
+        stats_frames = 0
+        read_total_s = 0.0
+        read_max_s = 0.0
+
+        while not self._stop_event.is_set():
+            # 전체 읽기와 소요 시간
+            cycle_start = time.monotonic()
+            values = self._read_tactile(client)
+            read_s = time.monotonic() - cycle_start
+
+            # 최신 프레임 교체
+            with self._lock:
+                self._tactile[side] = values
+                self._tactile_seq[side] += 1
+
+            # 주기적으로 읽기 주기·소요 시간·최대값을 로그
+            stats_frames += 1
+            read_total_s += read_s
+            read_max_s = max(read_max_s, read_s)
+            if cycle_start - stats_t >= config.HAND_STATS_INTERVAL_S:
+                elapsed = cycle_start - stats_t
+                logger.info(
+                    f"손 {side} 택타일: {stats_frames / elapsed:.1f} Hz, 읽기 평균 {1000 * read_total_s / stats_frames:.1f} ms"
+                    f"·최대 {1000 * read_max_s:.1f} ms, 최대값 {max(values)}"
+                )
+                stats_t = cycle_start
+                stats_frames = 0
+                read_total_s = 0.0
+                read_max_s = 0.0
+
+            # 다음 주기까지 대기
+            self._stop_event.wait(max(0.0, period - (time.monotonic() - cycle_start)))
+
     # ── 상태 진단 ────────────────────────────────────────────────────────────
 
     def _update_frozen(self, side: str, frozen: bool, unchanged_s: float,
@@ -396,15 +502,25 @@ class InspireHand:
 
     # ── Modbus 입출력 ────────────────────────────────────────────────────────
 
-    def _read(self, client, address: int, count: int) -> list[int]:
-        """레지스터 count개를 부호 있는 short 목록으로 읽어 반환한다 (오류 응답이면 예외)."""
+    def _read(self, client, address: int, count: int, signed: bool = True) -> list[int]:
+        """레지스터 count개를 읽어 반환한다 (signed면 부호 있는 short, 아니면 0-65535; 오류 응답이면 예외)."""
         # 레지스터 읽기
         response = client.read_holding_registers(address, count=count, device_id=config.HAND_DEVICE_ID)
         if response.isError():
             raise HandCommError(f"레지스터 {address} 읽기 오류: {response}")
 
         # 16비트 값을 부호 있는 short로 변환
+        if not signed:
+            return list(response.registers)
         return [value - 0x10000 if value > 0x7FFF else value for value in response.registers]
+
+    def _read_tactile(self, client) -> list[int]:
+        """택타일 전체(1062점)를 MAX_READ_REGISTERS씩 나눠 읽어 반환한다 (주소는 바이트 단위라 레지스터 수의 2배씩 진행)."""
+        values = []
+        for offset in range(0, TACTILE_POINT_COUNT, MAX_READ_REGISTERS):
+            count = min(MAX_READ_REGISTERS, TACTILE_POINT_COUNT - offset)
+            values.extend(self._read(client, REG_TACTILE + 2 * offset, count, signed=False))
+        return values
 
     def _write(self, client, address: int, values: list[int]):
         """레지스터 여러 개(FC16)를 기록한다 (오류 응답이면 예외). 반환값 없음."""

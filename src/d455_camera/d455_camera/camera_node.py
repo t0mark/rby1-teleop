@@ -1,7 +1,8 @@
 """D455 카메라 노드: 머리 D455 컬러 영상을 JPEG로 압축해 ROS 2 표준 이미지 토픽으로 발행한다.
 
-  발행  /rby1/camera/color/image_raw/compressed (CompressedImage, JPEG)  새 프레임마다, IMAGE_RATE_HZ 이하
-        /rby1/camera/color/camera_info (CameraInfo, 마지막 값 유지)       카메라를 열 때 1회
+이름은 모두 상대 이름이다 (launch에서 namespace rby1을 주면 /rby1/camera/...).
+  발행  camera/color/image_raw/compressed (CompressedImage, JPEG)  새 프레임마다, IMAGE_RATE_HZ 이하
+        camera/color/camera_info (CameraInfo, 마지막 값 유지)       카메라를 열 때 1회
 카메라를 열 수 없으면 CAMERA_RECONNECT_S마다 다시 연다 (연 뒤의 끊김은 D455Camera가 재연결한다).
 시각(header.stamp)은 프레임 수신 시각을 ROS 시계로 옮긴 값이다.
 """
@@ -60,8 +61,8 @@ class D455CameraNode(Node):
         self._last_log_time = time.monotonic()
 
         # 영상·내부 파라미터 발행자와 발행 타이머
-        self._image_publisher = self.create_publisher(CompressedImage, "/rby1/camera/color/image_raw/compressed", STREAM_QOS)
-        self._info_publisher = self.create_publisher(CameraInfo, "/rby1/camera/color/camera_info", LATCHED_QOS)
+        self._image_publisher = self.create_publisher(CompressedImage, "camera/color/image_raw/compressed", STREAM_QOS)
+        self._info_publisher = self.create_publisher(CameraInfo, "camera/color/camera_info", LATCHED_QOS)
         self.create_timer(1.0 / config.IMAGE_RATE_HZ, self.publish_image)
         logger.info(
             f"D455 카메라 노드 시작: 최대 {config.IMAGE_RATE_HZ:.0f} Hz, JPEG 품질 {config.IMAGE_JPEG_QUALITY}"
